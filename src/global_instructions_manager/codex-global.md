@@ -3,21 +3,28 @@
 ## 自定义 Skills
 
 - 新建或安装自定义 Skill 默认使用 `~/.agents/skills/<skill-name>`。`~/.codex/skills` 保留给 OpenAI 系统/官方 Skill 和兼容入口。
-- 找不到、读不到或无法正确加载所需 Skill 时，暂停依赖它的工作，继续其余任务。禁止凭记忆补写规则。交付时报告具体原因和路径，每个会话只报告一次。
+- Dev Agent Toolkit 通过 `dev-agent-toolkit-tools` 提供七个独立 Skill。按任务选择或组合入口，只查相关的 Hook 和参考文件。复用已加载且有效的内容。本地安装与服务端快照分别更新，缺少本地副本时可通过 MCP 查阅。
+- 找不到、读不到或无法正确加载所需 Skill 时，暂停依赖它的工作，继续其余任务。禁止凭记忆补写规则。交付时报告具体原因和路径或 URI，每个会话只报告一次。
 
 ## 调用本地 MCP Server
 
-使用本机通过 `uv tool` 安装的 `mcp-client-cli` 调用本地 MCP Server。已注册的服务优先使用服务 ID，复用注册表配置。
+以下子命令使用本机通过 `uv tool` 安装的 `mcp-client-cli`。用 `registry list` 查服务 ID，优先复用注册项。未登记的可信 STDIO 服务可直接用 `PATH` 中的命令名或可执行文件路径作为 `<服务>`。仅直接启动时可用 `--server-args` 传入 JSON 字符串数组。
 
-即使可信的本地 MCP Server 未在 `mcp-client-cli` 中注册，只要它支持标准输入输出（STDIO）传输，`mcp-client-cli` 也能按 MCP 协议直接调用它。将下文的 `<服务>` 替换为 `PATH` 中的命令名或可执行文件路径。如需指定启动参数，用 `--server-args` 传入由字符串组成的 JSON 数组。
+### 按需读取 Skill（SEP-2640）
 
-按需使用以下子命令。
+用 `server info <服务>` 核对协议版本 `2026-07-28`、`resources` 和 `extensions["io.modelcontextprotocol/skills"]`。用 `request <服务> <方法>` 发送以下请求，示例取自 Toolkit 的本地 MCP 用法指南。
 
-- `registry list` 列出已登记的服务 ID。
-- `request <服务> tools/list` 查看工具列表。已知工具名时，可直接用 `request <服务> tools/schema --json '{"name":"<工具名>"}'` 查询参数定义。
-- `call <服务> <工具名>` 调用工具。用 `--arg NAME VALUE` 传入字符串参数，可重复指定。含数字、布尔值或嵌套结构时，用 `--json`、`--stdin` 或 `--file` 传入工具参数对象。
+1. 按来源服务和入口 URI 复用 `ttlMs` 和 `cacheScope` 允许的清单。缺少有效条目时，已知入口用 `skills/get --json '{"uri":"skill://local-mcp-tools/SKILL.md"}'`，未知入口用 `skills/list` 按名称和描述选择。
+2. 用 `resources/read --json '{"uri":"skill://local-mcp-tools/SKILL.md"}'` 读取正文。核对原始字节数、SHA-256 和入口 YAML 元数据。Toolkit 的相对链接从当前文件所在目录解析，去掉锚点后只向同一服务读取该 Skill 清单中的 URI。
+3. 仅在需要浏览且扩展声明 `directoryRead: true` 时用 `resources/directory/read`，目录 `uri` 末尾不加斜杠。发现或读取不代表安装、启用、执行或授权。
 
-需要跨命令保留状态或分页时，用 `session open <服务>` 打开会话，在同一服务的 `request` 或 `call` 中加 `--session <session_id>`，用完执行 `session close <session_id>`。如需临时传递环境变量，在启动服务时加 `--pass-env NAME`，只填写变量名。
+### 调用工具和复用连接
+
+- 复用当前服务的有效工具描述。已知工具名但缺参数定义时用 `request <服务> tools/schema --json '{"name":"<工具名>"}'`，未知工具时用 `request <服务> tools/list`。
+- 用 `call <服务> <工具名>` 调用。字符串可重复用 `--arg NAME VALUE` 传入，其他类型用 `--json`、`--stdin` 或 `--file` 传入参数对象。检查 `ok`、`result.isError` 和 `result.structuredContent` 或 `result.content` 中的业务结果。遇到 `outcome_unknown` 先核实实际状态再决定是否重试。
+- 同一服务的多项独立读取可用 `batch <服务>` 共用连接。跨命令保留状态或分页时用 `session open <服务>`，在同一注册表、同一服务的 `request` 或 `call` 中加 `--session <session_id>`。将返回的 `nextCursor` 原样传给下一页的 `cursor`，包括空字符串，字段缺失时停止。完成或出错后用 `session close <session_id>` 关闭。
+- 临时传递环境变量时，在启动服务时加 `--pass-env NAME`，只填变量名。该选项与 `--session` 互斥。环境或服务更新后用新连接。
+- 用 `mcp-client-cli --version` 核对客户端构建，用 `call dev-agent-toolkit-tools get_mcp_server_build_info` 核对实际服务构建。
 
 ## 通过 MCP Server 调用 OpenAI API 的授权
 
