@@ -1,0 +1,11 @@
+#!/bin/bash
+# Always use the checkout beside this launcher, even from another directory.
+root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || exit 1
+case "${1:-}" in
+    --agents-install) shift; set -- install "$@" ;;
+    --agents-update) shift; set -- update "$@" ;;
+    --agents-show) shift; set -- show "$@" ;;
+    "") set -- --help ;;
+esac
+python="$(uv python find --system --no-python-downloads '>=3.11')" || exit $?
+PYTHONPATH="$root/src" exec "$python" -B -P -S -m global_instructions_manager.cli "$@"
