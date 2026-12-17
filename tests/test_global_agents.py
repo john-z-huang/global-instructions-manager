@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 class GlobalAgentsTests(unittest.TestCase):
     def setUp(self):
-        from global_instructions_manager import global_agents
+        import global_instructions_manager as global_agents
 
         self.global_agents = global_agents
         self.temporary = tempfile.TemporaryDirectory()
@@ -400,7 +400,7 @@ class GlobalAgentsTests(unittest.TestCase):
             self._manage(dry_run=True)
 
     def test_checkout_cli_defaults_to_source_template_and_allows_override(self):
-        from global_instructions_manager.cli import main
+        from global_instructions_manager import main
 
         template = Path(self.global_agents.__file__).with_name("codex-global.md")
         default = template.read_bytes().replace(b"{{HOME}}", bytes(self.home))
@@ -419,7 +419,7 @@ class GlobalAgentsTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), self.source.read_bytes())
 
     def test_cli_json_and_invalid_argument_combinations(self):
-        from global_instructions_manager.cli import main
+        from global_instructions_manager import main
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch("sys.stdout", stdout), patch("sys.stderr", stderr):
