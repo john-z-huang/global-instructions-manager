@@ -9,35 +9,8 @@
 
 ## 代码分析
 
-- 解释代码行为、追踪调用链或数据流、查找定义与引用、核实类型或依赖、评估变更影响，都属于代码分析。只读分析、调试和代码审查同样适用。
-- **首次搜索或读取项目源码前，加载下列三个文件。** 它们都属于 `code-analysis-and-editing`，已加载且有效的内容可复用。
-  1. `~/.agents/skills/dev-agent-toolkit/code-analysis-and-editing/SKILL.md`
-  2. `~/.agents/skills/dev-agent-toolkit/code-analysis-and-editing/hooks/code-understanding.md`
-  3. `~/.agents/skills/dev-agent-toolkit/code-analysis-and-editing/references/serena-cli.md`
-- 找不到文件时先逐项核对实际使用的路径。Serena 指南在上述第三个路径，切换到 `local-mcp-tools` 后也沿用此路径。按指南通过 `mcp-client-cli` 在正确项目中优先用 Serena LSP 查询符号和关系。参数错误、空匹配或输出超限先按指南排查。确认能力缺口后，说明原因和范围，只补读必要片段。
-- 仅查精确文本、读日志或做机械替换时可直接用文本工具。分析代码时用 `rg`、`grep` 等定位候选也须先加载上述 Skill，定位后回到符号查询。
-
-### 调用链分析的完成条件
-
-跨文件、跨阶段或多路径分析时，主代理和子代理都执行下面的步骤。**第一条会话命令就用 `mcp-client-cli session open serena --chain '起点' '阶段' '终点一' '终点二'`**。按实际任务替换，单独列出每个终点、要求验证的失败分支和对照情形。已有会话先用 `chain add ID '待查项' …`。这是客户端临时进度，不改项目、配置或记忆。单点查询无需建表。
-
-1. **从第一项开始查。** 首次进度说明列出待查项。用 `initial_instructions` 确认项目后，先查生产入口。已知名称直接 `find_symbol` 加 `include_body:true`。定义文件不明就省略路径。猜错类名时去掉类前缀，只查方法名。入口未知先按项目布局查入口文件或构建钩子。文件、图片、Markdown 等是处理对象时，查询选择、写入、加载它们的程序，无需对象本身的语言服务。
-2. **每查清一项，立即登记。** 从返回的 `chain.sources` 取来源编号，用 `chain record ID 项号 '谁调用谁，结果去哪' '来源号=唯一语句片段' …`。同时引用实际调用和结果，跨阶段核对产出与取用。定义、注册、测试准备或相邻方法都不能单独证明执行。发现遗漏就 `chain add`，误记用 `chain reopen`。
-3. **打算汇报未完成、交接或结束时，下一条命令必须是 `mcp-client-cli chain check ID`。** 退出码 1 仍读 `result`。只要有 `pending`，下一步就查 `next` 的调用者、实现或产出去向。进度消息后继续执行，禁止以阶段性结论结束或丢弃进度。仅真实外部限制可用 `chain block ID 项号 '尝试、障碍和影响'`，受阻不算通过。会话失效时保留已核实的结论和行号，在新会话继续剩余项。
-4. **核对原题再关闭。** 检查只验证已登记的证据，须自行核实每条路径从入口连到结果。无待查项后单独关闭并确认 `closed`。最终答复独立列出各项结论、证据与限制，不能交给主代理补查。
-
-### 复用 Serena 已返回的源码和行号
-
-- 从 `result.structuredContent.result` 复用 `relative_path`、`name_path`、`body` 和 `body_location`。**禁止为确认实现、核对行号、制作链接或整理答复，用 `sed`、`nl`、`cat`、`rg`、`grep`、脚本或其他工具重读同一段源码。**
-- 直接引用 `chain record` 或 `chain check` 的 `evidence[].line`，从 1 开始。单点查询用完整正文的零基 `body_location.start_line + 目标语句零基下标 + 1`，计入空行、注释与装饰器。只见搜索片段时继续查符号，禁止引用搜索行号。路径、符号、语句和区间两端都要对应。
-- 准备补读前先说明缺少什么。只有概览或签名时，优先取符号正文。内容截断、缺少符号外上下文或文件已变化时，只补查缺失或失效的范围。一个文件或语言的能力缺口不扩大到其他文件。
-
-### Serena 运行时写入与沙箱审批
-
-- 用户授权在受信任的目标项目中通过 `mcp-client-cli` 调用已登记的 Serena，允许启动服务和执行已授权工具时必要的日志、临时会话文件、缓存和 LSP 索引写入。只读代码分析也适用。修改源码、配置、Memory、安装依赖或执行项目命令仍按原任务授权判断。
-- `server info` 和 `session open` 各自启动服务。已知 `~/.serena/logs/` 等必要路径在沙箱内不可写时，对每次需要该权限的启动命令直接按宿主流程申请审批。在 Codex 的 `exec_command` 中设置 `sandbox_permissions: "require_escalated"`，用 `justification` 说明用途和写入范围。复用有效会话的查询无需一律提权。
-- 遇到 `connection_lost` 时检查启动错误。若日志等运行时写入报 `PermissionError` 或 `Operation not permitted`，先按上述流程重试受阻的启动命令，不能直接降级为文本搜索。确认会话失效后重新打开，重读 `initial_instructions` 并核对项目，再恢复只读查询。业务写入结果不明时先回读，避免重复执行。
-- 本授权不改变沙箱权限。宿主不支持审批或拒绝时，报告受阻操作和影响，遵守访问限制，不得绕过。
+- 跨文件分析或修改代码前，先读 `~/.agents/skills/dev-agent-toolkit/code-analysis-and-editing/SKILL.md`，按任务选择其中的 Hook。复用已读且有效的内容。可直接搜索和读取项目文件。精确查找、读日志和机械替换无需加载。
+- 解释跨文件行为时，从实际入口追踪调用和数据去向，核对问题涉及的分支。给出可定位的依据，说明尚未验证的部分。
 
 ## 审计可见性
 
