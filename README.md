@@ -21,7 +21,7 @@
 
 ## 更新
 
-先阅读[默认模板](codex-global.md)，确认适合自己的环境。该模板包含作者的 macOS 命令约定和 MCP 外发授权。使用自定义模板时，为预览、更新和核对传入同一个 `--source` 路径。
+先阅读[默认模板](codex-global.md)，确认适合自己的环境。该模板包含作者的 macOS 命令约定、两种 Toolkit 入口的选择规则和 MCP 外发授权。使用自定义模板时，为预览、更新和核对传入同一个 `--source` 路径。
 
 ```bash
 /bin/bash ./global-instructions-manager update --dry-run --source './my-instructions.md'
@@ -39,6 +39,19 @@
 | `locally_modified` | 受管文件有本地修改。先保存需要保留的内容，确认替换后加 `--replace-local`。 |
 
 两个接管或替换选项互斥。模板使用 UTF-8 Markdown，最大 2,000,000 字节。`{{HOME}}` 会替换为当前用户主目录。模板中以绝对路径引用的本地文件须位于主目录内且可安全读取。
+
+## 使用 Dev Agent Toolkit
+
+默认模板支持同一个 `dev-toolkits-cli` 发行包提供的两个命令。管理器只分发指令，工具和八个子 Skill 由 [Dev Agent Toolkit](https://github.com/john-z-huang/dev-agent-toolkit) 独立安装。
+
+| 使用场景 | 命令和对应 Skill | 核对结果 |
+|---|---|---|
+| 直接调用工具或传递 Shell 管道内容 | `dev-toolkits-cli`、`local-cli-tools` | 看退出码和标准输出的 JSON 业务对象。 |
+| 通过 MCP 客户端发现和调用工具、读取 Skill 快照 | `dev-toolkits-mcp-server-cli`、`local-mcp-tools` | 无参数启动 stdio，核对握手标识、协议状态和 `result.structuredContent`。 |
+
+MCP 的默认登记 ID 与 `serverInfo.name` 都是 `dev-toolkits-mcp-server-cli`。使用自定义 ID 时应核对它指向的可执行文件。更新模板不会改写客户端注册表。两种入口均保留原工具的副作用和审核要求，模板里的 MCP 外发授权仅适用于该授权明确覆盖的调用。
+
+编写或审计提交命令时，模板会引导代理使用 `git-repository-workflows` 的提交说明。使用纯 CLI 时同时查阅 `local-cli-tools` 的管道约定。只生成命令不会执行暂存、审核或提交。实际执行前须核对分批范围，首次可能联网的分支检查也需要该入口的外发授权。
 
 ## 从 Dev Agent Toolkit 迁移
 
