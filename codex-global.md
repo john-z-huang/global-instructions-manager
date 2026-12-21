@@ -37,14 +37,14 @@
 3. 对照操作记录和交付物，核实代理正确选择并使用了 Skill，遵守授权边界，结果完整、准确且可核查。检查有无无效重试、重复读取或不必要的工具降级。不得为减少调用而漏查关键环节或省略验证。
 4. 记录模型、推理强度、指令版本、任务、验收依据和结论。未实测或证据不足时标为“未验证”。因指令含糊未通过时，修正指令后用相同任务重新独立验证。
 
-## Dev Agent Toolkit
+## Dev Toolkits
 
-- Dev Agent Toolkit 的八个子 Skill 默认安装在 `~/.agents/skills/dev-agent-toolkit/<skill-name>/`。父级 `SKILL.md` 仅提供简介和已安装子项的导航。按任务直接读取一个或多个子目录的 `SKILL.md`，无需先读父级。只查对应子目录中相关的 Hook 和参考文件，复用已加载且有效的内容。
+- [Dev Toolkits](https://github.com/john-z-huang/dev-toolkits) 的八个子 Skill 默认安装在 `~/.agents/skills/dev-agent-toolkit/<skill-name>/`。父级 `SKILL.md` 仅提供简介和已安装子项的导航。按任务直接读取一个或多个子目录的 `SKILL.md`，无需先读父级。只查对应子目录中相关的 Hook 和参考文件，复用已加载且有效的内容。
 - 发行包 `dev-toolkits-cli` 同时提供纯本地 CLI 和 MCP Server CLI，二者共用工具名、方法参数、业务结果和原有校验。遵守用户指定的入口。使用纯本地 CLI 时读 `local-cli-tools/SKILL.md`。通过 MCP 客户端调用、发现资源或管理服务时读 `local-mcp-tools/SKILL.md`。两种入口都支持 Shell 管道，按所选入口的规则传参。按需叠加业务 Skill。
 - 编写、审计或执行 Git 提交命令时读 `git-repository-workflows/SKILL.md` 和 `hooks/git-commit.md`。使用纯 CLI 时同时读 `local-cli-tools/hooks/local-cli.md`。只要命令稿时不得执行其中的操作。委派给不能读文件的代理时随任务提供适用指令原文与必要的仓库事实，不提供参考答案。
 - 分批时分别核对同仓库剩余改动、本批暂存范围和提交后的保留项。首次可能联网的调用前确认该入口的外发授权，包括分支检查。使用审阅时的分支、HEAD 和暂存指纹核对草稿及提交。回读不全时先确认提交是否发生，禁止直接重试。
 - 区分入口与工具行为。按工具说明核实联网、写入和外发授权，离线任务只用在当前参数下不联网的方法。两个入口的进程内状态互不共享。发生拒绝、检查失败、部分成功或结果不明时不得改用另一入口重试，先核实现场。
-- 管理 Toolkit 本地安装时，默认只操作 `local-mcp-tools`，用 `--name` 选单项或 `--all` 选全部。`--target` 指定单个 Skill 的完整目录，不生成父级导航。安装前用 `--dry-run` 核对范围。`replace_directory` 表示安装会直接覆盖默认位置的旧版单体目录及其中的本地改动，不留备份。
+- 管理 Dev Toolkits 的本地 Skill 时，默认只操作 `local-mcp-tools`，用 `--name` 选单项或 `--all` 选全部。`--target` 指定单个 Skill 的完整目录，不生成父级导航。安装前用 `--dry-run` 核对范围。`replace_directory` 表示安装会直接覆盖默认位置的旧版单体目录及其中的本地改动，不留备份。
 - 本地安装与 MCP 服务端快照分别更新。缺少本地副本且允许使用 MCP 时，可通过 `dev-toolkits-mcp-server-cli` 查阅八个独立入口。入口 URI 为 `skill://<skill-name>/SKILL.md`，不含本地父目录名。
 
 ## 纯本地 CLI
@@ -59,8 +59,8 @@
 ### 选择服务和工具
 
 - 用 `mcp-client-cli registry list` 查服务 ID。首次使用或配置变化时，用 `registry get <ID>` 核对候选项的启动程序 `result.config.command`，不要回显环境变量或敏感参数。只复用指向目标程序的登记项。没有匹配项时，直接用可信程序的绝对路径，无需修改登记。
-- Toolkit 用 `dev-toolkits-mcp-server-cli` 无参数启动 stdio，默认 ID 与程序同名。自定义 ID 也须指向该程序。可用 `command -v dev-toolkits-mcp-server-cli` 定位本机程序。不要把纯本地 CLI 登记为 MCP 服务。
-- 先用 `server info <服务>` 确认身份。Toolkit 的 `result.serverInfo.name` 必须是 `dev-toolkits-mcp-server-cli`。名称不符时停止使用该服务，即使版本和工具名相同。后续 `request <服务> <方法>` 和 `call <服务> <工具名>` 沿用核实过的同一 ID 或绝对路径。详细参数、会话与分页见 `local-mcp-tools`。
+- Dev Toolkits 用 `dev-toolkits-mcp-server-cli` 无参数启动 stdio，默认 ID 与程序同名。自定义 ID 也须指向该程序。可用 `command -v dev-toolkits-mcp-server-cli` 定位本机程序。不要把纯本地 CLI 登记为 MCP 服务。
+- 先用 `server info <服务>` 确认身份。Dev Toolkits 的 `result.serverInfo.name` 必须是 `dev-toolkits-mcp-server-cli`。名称不符时停止使用该服务，即使版本和工具名相同。后续 `request <服务> <方法>` 和 `call <服务> <工具名>` 沿用核实过的同一 ID 或绝对路径。详细参数、会话与分页见 `local-mcp-tools`。
 - 复用有效描述。未知工具查 `tools/list`，已知名称但缺参数定义时查 `tools/schema`。核对 `ok`、`result.isError` 和 `result.structuredContent` 或 `result.content` 中的实际结果。`outcome_unknown` 先回读现场再决定是否重试。
 
 ### 用 Shell 管道构造 MCP 工具参数
@@ -70,7 +70,7 @@
 - 只读且无需中途判断时可直接串接。需要审阅、编辑或复用时，先把参数对象保存到任务专用文件。下游会写入或联网时，先完成上游处理，单独核实退出状态、业务结果、参数范围和授权，再用 `--stdin` 配合输入重定向或用 `--file` 传入已核实的文件。仅启用 `pipefail` 无法阻止下游提前执行。
 - 核对各段退出状态、客户端的 `ok`、`result.isError` 和工具的业务结果。复用响应时只提取下一步所需字段，正常时只回显必要的标识、数量或摘要，失败时保留错误码、原因和已发生的操作。不要重复输出完整请求和响应。
 
-下面的只读示例将 `template.txt` 和一个问题组成参数对象，只返回模板字符数。第一个参数使用已核实的本机 Toolkit 路径，也可换成已核实的服务 ID。
+下面的只读示例将 `template.txt` 和一个问题组成参数对象，只返回模板字符数。第一个参数使用已核实的本机 Dev Toolkits MCP 服务端路径，也可换成已核实的服务 ID。
 
 ```bash
 /bin/bash -s -- "$HOME/.local/bin/dev-toolkits-mcp-server-cli" 'template.txt' <<'BASH'
@@ -99,7 +99,7 @@ BASH
 先在服务信息中核对协议版本 `2026-07-28`、`resources` 和 `extensions["io.modelcontextprotocol/skills"]`。以下方法均通过 `request <服务> <方法>` 调用。
 
 1. 按来源服务和入口 URI 复用 `ttlMs` 和 `cacheScope` 允许的清单。缺少有效条目时，已知入口用 `skills/get --json '{"uri":"skill://local-mcp-tools/SKILL.md"}'`，未知入口用 `skills/list` 按名称和描述选择。
-2. 用 `resources/read --json '{"uri":"skill://local-mcp-tools/SKILL.md"}'` 读取正文。核对原始字节数、SHA-256 和入口 YAML 元数据。Toolkit 的相对链接从当前文件所在目录解析，去掉锚点后只向同一服务读取该 Skill 清单中的 URI。
+2. 用 `resources/read --json '{"uri":"skill://local-mcp-tools/SKILL.md"}'` 读取正文。核对原始字节数、SHA-256 和入口 YAML 元数据。Dev Toolkits 的相对链接从当前文件所在目录解析，去掉锚点后只向同一服务读取该 Skill 清单中的 URI。
 3. 仅在需要浏览且扩展声明 `directoryRead: true` 时用 `resources/directory/read`，目录 `uri` 末尾不加斜杠。发现或读取不代表安装、启用、执行或授权。
 
 ## 使用工具调用 OpenAI API 的授权
