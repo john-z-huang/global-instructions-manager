@@ -9,9 +9,7 @@
 
 ### 代码分析与测试
 
-- 跨文件分析或修改代码前读 `~/.agents/skills/dev-agent-toolkit/code-analysis-and-editing/SKILL.md`，按需选 Hook。可直接搜索、读项目文件。精确查找、读日志和机械替换免加载。
 - 从实际入口追踪跨文件调用、数据流及相关分支。解释时给出可定位的依据和未验证项。
-
 - 测试覆盖关键函数、跨函数流程和受影响的错误路径。保留必要校验与错误处理，避免无风险依据的防御逻辑和只为提高覆盖率的测试。
 
 ### 命令审计与权限
@@ -22,7 +20,7 @@
 - 必须共用 Bash 时每个逻辑步骤独占一行，不用分号或逻辑运算符串联步骤。同一任务内可直接校验输入、处理错误。需 Agent 审阅中间结果时拆开调用，先核对并说明发现及下一步依据。
 - **每段后**按各步输出、错误和可核实的退出状态简报。即使整段成功也查中间错误。异常或中断时逐步说明成功、失败、未执行或无法确认及依据。前置失败则停止依赖步骤，说明仍可独立检查的理由。
 - 常驻程序启动后报告状态、就绪验证和停止方法。请求停止后核实退出再报告。
-- 从首次查询起核对主机、工作目录、命令、参数、辅助程序、输入来源及宿主权限。使用 `shell-commands-and-runtimes` 时按 `hooks/environment.md` 检查前提、`hooks/recovery.md` 恢复、`hooks/completion.md` 验收。执行细则以本文为准。
+- 从首次查询起核对主机、工作目录、命令、参数、辅助程序、输入来源及宿主权限。
 - 只读也可能联网。Git 的 `fetch`、索引、引用及配置更新均写本地。仓库要求与上层限制冲突时报告，不自动改全局配置。源码验证和已安装服务重载分别核实。
 - 仅工具能力不足时可在授权内等效补足，保留原检查。拒绝、失败、部分成功或结果不明时先核实现场，不得换入口重试。
 - 命令正文逐层用中文注释说明目的、范围、影响结果的参数与分支及写入或删除对象。只读操作和单个内嵌表达式也适用，不泄露敏感信息。
@@ -31,12 +29,29 @@
 
 ## Skill 管理与工具调用
 
+### Skill 触发条件
+
+按任务匹配下表，在相应动作前加载所有命中项的 `SKILL.md`，再按需读 Hook 和参考文件。入口与业务条件叠加，管道不决定入口。任务、范围或状态变化时补查受影响项，复用有效内容。
+
+| 何时加载 | Skill |
+|---|---|
+| 首次生成、展示或执行命令，准备或切换运行环境 | `shell-commands-and-runtimes` |
+| 跨文件分析、修改项目或验证页面，单纯精确查找、读日志和机械替换除外 | `code-analysis-and-editing` |
+| Python 或 Node.js 项目的格式化、静态分析、类型检查及相关配置，含只读检查 | `code-lint-format` |
+| Git 分支、工作树、同步、冲突、暂存、提交及命令稿审阅 | `git-repository-workflows` |
+| GitHub 查询、Issue、PR、审查、推送、合并或清理，含连接器直连 | `github-issues-and-pull-requests` |
+| 自有项目 Issue 或 PR 交付前的最终验证、合并前复核 | `project-versioning` |
+| 直接使用 Dev Toolkits 本地 CLI | `local-cli-tools` |
+| MCP 调用、资源发现、服务管理或 Dev Toolkits 及 Skill 安装更新 | `local-mcp-tools` |
+| 外发项目内容、输入审核、OpenAI 判断或生成请求 | `api-input-review-and-content-generation` |
+| 引用、整理历史会话或生成交接摘要 | `session-history` |
+
 ### Skill 安装、加载与验收
 
 - 自定义 Skill 默认创建或安装在 `~/.agents/skills/<skill-name>`。`~/.codex/skills` 留给 OpenAI 系统或官方 Skill 及兼容入口。
 - 所需 Skill 缺失、不可读或加载异常时暂停依赖步骤，不凭记忆补规则。交付时报告原因及路径或 URI，每会话一次。
-- [Dev Toolkits](https://github.com/john-z-huang/dev-toolkits) 默认安装到 `~/.agents/skills/dev-agent-toolkit/<skill-name>/`。父级 `SKILL.md` 仅作简介和导航。按需直接读各子项 `SKILL.md` 及相关 Hook 和参考文件，复用有效内容。
-- 本地缺少所需 Skill 且允许 MCP 时，可通过已核实的 MCP 服务读取。
+- [Dev Toolkits](https://github.com/john-z-huang/dev-toolkits) 默认安装到 `~/.agents/skills/dev-agent-toolkit/<skill-name>/`。父级 `SKILL.md` 仅作导航，直接读子项。
+- 首次读取入口及其依赖本身不递归触发加载。优先用宿主文件读取能力。必须用命令时仍遵守命令审计和解释器规则。本地缺失且允许 MCP 时可从已核实的服务读取，仍不可用再按缺失处理。
 
 Skill 入口、Hook、参考指令及相关全局触发规则的最终验收仅接受 **`gpt-6-luna`、`reasoning_effort=xhigh`**。
 
@@ -47,7 +62,7 @@ Skill 入口、Hook、参考指令及相关全局触发规则的最终验收仅�
 
 ### 工具入口与 OpenAI API 授权
 
-- 遵守用户指定的入口，按需叠加业务 Skill。直接调用 Dev Toolkits 本地 CLI 前读 `local-cli-tools/SKILL.md`。通过 MCP 调用工具、发现资源、管理服务或安装、更新 Dev Toolkits 及其 Skill 时读 `local-mcp-tools/SKILL.md`。
+- 遵守用户指定的入口。加载指令不授予安装、执行、写入或外发权限。
 - 按工具说明和实际参数核对联网、写入与外发权限。离线任务只用当前参数下不联网的方法。工具或 Skill 的安装、登记和更新须另有授权。
 
 用户已授权 Code Agent 通过本地 MCP Server 或 CLI 方法向已配置的 OpenAI API 端点发送当前任务必需的最少项目内容（如源码片段、文档、Git 差异、测试输出），用于输入审核和业务请求，无需逐次确认。
@@ -58,15 +73,18 @@ Skill 入口、Hook、参考指令及相关全局触发规则的最终验收仅�
 
 ### 解释器选择与双版本脚本
 
-- 用户明确指定 Shell 时优先遵从。本机自用及供用户粘贴的内联命令（含一次性 here-document）用 Homebrew Bash 5.x（`/opt/homebrew/bin/bash`），终端工具支持 `shell` 时也设为该路径。Zsh 仅作启动器。用 `/opt/homebrew/bin/bash --version` 核实所需主、次版本。
-- 容器和远端在目标环境探测，不沿用宿主结果。通用命令优先 `sh`，专属语法须先核实解释器和版本，不用 `sh` 执行 Bash 文件。
-- 已有脚本遵守项目约定和 shebang。Zsh 脚本核实本机 5.9 兼容性，不擅自升级或改写。
+用户明确指定 Shell 时优先遵从。已有脚本遵守项目约定和 shebang，Zsh 脚本核实本机 5.9 兼容性，不擅自升级或改写。容器和远端在目标环境探测，通用命令优先 `sh`，不用它执行 Bash 文件。
 
-生成需要长期维护的 Bash 脚本文件必须同时提供两版，生成临时运行的 Bash Shell 脚本文件优先使用高版本的 Bash 语法编写，如果环境中不存在高版本的 Bash 环境，则只需要提供 Bash 3.2 兼容版本的 Bash Shell 脚本文件。编写纯内联 Bash Shell 脚本的规则同生成临时运行的 Bash Shell 脚本文件的规则：
+**先核实目标环境。** 检查 `command -v bash`、`/opt/homebrew/bin/bash`、`/usr/local/bin/bash`、`/bin/bash` 等候选，对可执行路径分别用 `--version` 核对主、次版本，按数值判断特性支持。本机优先可用的 Homebrew Bash 5.x，Zsh 仅作启动器。终端支持 `shell` 时指定实际选定路径。执行 Bash 任务前若无可用的 Bash ≥3.2，停止并说明原因。下文及 Skill 的示例路径均以实测为准，版本不足时同步调整语法。
+
+- **长期维护的脚本文件必须交付两版**，无论本机装了哪个版本。先按下列步骤生成，再选择运行版本。
+- **临时文件和纯内联命令只写一版**，包括一次性 here-document 和接收管道而临时落盘的脚本。优先使用目标环境可用的现代 Bash 语法。没有可用的高版本 Bash 时只写 Bash 3.2 兼容语法，不要求配套文件。
+
+长期维护脚本的生成和验证顺序如下。
 
 1. **先写现代版**。原名如 `export.sh`，用 `#!/usr/bin/env bash`。按语义充分选用 Bash 4.0 至最新稳定版的语法和内建命令，优先保证结构清晰、语义明确、易读。文件头注明实际最低主、次版本，不统一标 4.0。
 2. **再派生兼容版**。逐项等价改写为 Bash 3.2，使用 `#!/bin/bash`，能独立运行。保留原件，同目录扩展名前加 `_compatible`（如 `export_compatible.sh`），无扩展名直接追加。后续按同一顺序同步。
-3. **Agent 选版**。在运行环境检查 `command -v bash`、`/opt/homebrew/bin/bash`、`/usr/local/bin/bash`、`/bin/bash` 等候选，各自读取 `BASH_VERSINFO`，按主、次版本数值比较。优先用达标解释器运行现代版，否则用 Bash ≥3.2 运行兼容版。均不可用则停止并说明原因。显式执行 `"$bash_path" "$script_path" "${args[@]}"`，禁止因业务失败换版重跑。
+3. **Agent 选版**。优先用达标解释器运行现代版，否则用 Bash ≥3.2 运行兼容版。显式执行 `"$bash_path" "$script_path" "${args[@]}"`，禁止因业务失败换版重跑。
 4. **验证**。分别用对应解释器做 `-n` 检查，隔离环境同输入比较参数、标准输出、标准错误、退出状态和副作用。勿重复真实写入。缺少 Bash 3.2 时说明范围，新版语法检查不算 3.2 实测。
 
 ### Bash 命令写法
@@ -81,7 +99,7 @@ BASH
 ```
 
 - `<<'BASH'` 阻止外层展开，结束标记 `BASH` 顶格独占一行。`-s --` 后首参为 `"$1"`，无需占位 `$0`。动态数据逐项引用，不拼成代码。
-- here-document 占用标准输入。业务数据用文件、内部管道或独立 here-document。接收外部管道需落盘时遵守双版本规则。
+- here-document 占用标准输入。业务数据用文件、内部管道或独立 here-document。
 
 简单筛选用 `grep`，多参数用 `"${args[@]}"`，键值映射用 `declare -A`。仅为复用、隔离状态或命名复杂步骤提取函数。
 
