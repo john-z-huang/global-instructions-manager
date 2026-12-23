@@ -66,7 +66,7 @@
 - `dev-toolkits-cli` 直接调用工具，无需服务登记或 MCP 握手。工具名未知时用 `list`，已知名称但缺参数定义时用 `schema <工具名>`，执行用 `call <工具名>`。只在明确需要桥接时使用 `call_updated_local_mcp`，该工具本身会尝试启动 MCP 进程。
 - 传管道数据前读 `local-cli-tools/hooks/local-cli.md`。可用重复的 `--arg 字段=文本` 或 `--json 对象` 补充固定参数，嵌套字段用点分隔，同一字段只赋值一次。授权输入与业务管道分开。
 - 例如提交消息已在文件中，完成内容审核和联网授权核对后，用 `dev-toolkits-cli call check_commit_message --stdin message < "$file"` 原样送检。该检查可能联网，须核对最终 `passed`。
-- 退出码 0 时直接读标准输出的 JSON 业务对象并核对 `ok`、`passed`、`status` 等实际结果。退出码 2 表示参数或输入错误，1 表示执行或输出错误，检查标准错误中的错误码。多轮草稿用同一 `session` 进程，逐行收发，读取上一轮结果再决定下一步。进程退出后草稿失效。
+- 退出码 0 时直接读标准输出的 JSON 业务对象并核对 `ok`、`passed`、`status` 等实际结果。退出码 2 表示参数或输入错误，1 表示执行或输出错误，检查标准错误中的错误码。多轮草稿见「运行交互式脚本和命令」。
 
 ## 使用 MCP Server 的规范
 
@@ -222,6 +222,28 @@ BASH
 
 - `<<'BASH'` 阻止外层展开。结束标记 `BASH` 顶格独占一行。`-s --` 后的首个参数是 `"$1"`，无需为 `$0` 占位。动态数据逐项引用，不能拼成代码。
 - here-document 已占用标准输入。业务命令从文件、内部管道或独立的 here-document 读取数据。需接收外部管道时，可将一次性正文保存为临时脚本，用 Homebrew Bash 执行。
+
+### 运行交互式脚本和命令
+
+需要多轮输入时只启动一次。例如用 `exec_command` 启动，保留返回的 `session_id`，用 `write_stdin` 向同一进程续写。每轮先读完整提示或响应，再决定下一步。暂无输出时用空 `chars` 继续读取，不重复发送。进程退出后检查退出码，不再向旧会话写入。
+
+- **人工交互**。菜单或确认提示需要终端时启用 PTY（如 `tty=true`）。需要本人确认或输入凭据时交还终端，无法交还时暂停该步骤，不能用 `yes`、预填答案或业务管道代答。程序明确读 `/dev/tty` 时须有可用的控制终端，仅重定向标准输入无效。
+- **程序交互**。逐行 JSON 协议优先用可持续写入的管道。宿主只有启用 PTY 才能续写时，区分输入回显与真实响应。长请求用脚本通过 `coproc` 等专用管道收发，避免终端截断或回显敏感内容。不要把标准错误混入 JSON。
+- **内联启动**。here-document 会占用标准输入。先用 `3<&0` 保存宿主输入，再用 `<&3 3<&-` 恢复给交互程序。启动器无后续步骤时用 `exec`。启动交互脚本文件时，将下例最后一条命令换为 `exec /bin/bash "$1" <&3 3<&-`，在 `-s --` 后传入项目脚本路径。一次性脚本用 `/opt/homebrew/bin/bash`。
+
+```bash
+/opt/homebrew/bin/bash -s -- 3<&0 <<'BASH'
+# 保留同一个 CLI 进程，后续每轮从宿主接收一行 JSON
+exec dev-toolkits-cli session <&3 3<&-
+BASH
+```
+
+**Issue / PR 草稿**按 `local-cli-tools/references/drafts.md` 处理。纯 CLI 的 `session` 每轮收发一行 JSON，含 `tool` 和 `arguments`。用 `jq -c` 生成单行请求，以一个真实换行结束。不要重复启动 `call`。MCP 入口用 `mcp-client-cli session open "$server"`，后续在同一注册表和服务上用 `call "$server" 工具名 --session "$id" --stdin` 传参数对象。终端会话 ID、MCP 连接 ID 和草稿 ID 不能混用。
+
+1. **起草**。核实外发授权后调用 `start_issue_pr_draft`，传 `arguments.request`，其中包含唯一的 `request_id`（16–120 字符）和 `draft`（`kind` 为 `issue` 或 `pr`，`facts` 为已核实的事实）。从回执保存 `draft_session_id` 和 `revision`，缺事实时也要保留已返回的版本。
+2. **修订**。调用 `revise_issue_pr_draft`，在 `request` 中复用草稿 ID，将最新 `revision` 传给 `expected_revision`，新请求使用新 ID。只传增量反馈 `feedback` 或短稿补证 `facts`，不重发旧稿。版本冲突或结果不明时先用 `get_issue_pr_draft` 回读，不盲重试。
+3. **取稿**。仅在业务 `ok=true` 且候选 `adoptable=true` 时审阅定稿。起草或修订结果取 `candidate.title`、`candidate.content`，回读时从 `result.candidate` 取值。定稿后用 `jq -j` 原样写入任务专用标题文件和 Markdown 正文文件，核实后复用路径，不手抄全文。发布须有明确授权。
+4. **收尾**。取稿完成后调用 `close_issue_pr_draft`，确认 `status=closed`。回读和关闭都直接传 `draft_session_id`。纯 CLI 关闭写端发送 EOF（终端空行处可用 Ctrl-D），核对退出状态。MCP 用 `session close` 关闭连接。进程退出或草稿过期后，旧 ID 不能恢复草稿。
 
 ### 注释与审计
 
