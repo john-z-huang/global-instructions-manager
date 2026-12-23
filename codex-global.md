@@ -36,8 +36,7 @@
 - 自定义 Skill 默认创建或安装在 `~/.agents/skills/<skill-name>`。`~/.codex/skills` 留给 OpenAI 系统或官方 Skill 及兼容入口。
 - 所需 Skill 缺失、不可读或加载异常时暂停依赖步骤，不凭记忆补规则。交付时报告原因及路径或 URI，每会话一次。
 - [Dev Toolkits](https://github.com/john-z-huang/dev-toolkits) 默认安装到 `~/.agents/skills/dev-agent-toolkit/<skill-name>/`。父级 `SKILL.md` 仅作简介和导航。按需直接读各子项 `SKILL.md` 及相关 Hook 和参考文件，复用有效内容。
-- 本地管理默认只操作 `local-mcp-tools`。`--name` 选单项，`--all` 全选，`--target` 指定单项完整目录且不生成父级导航。安装前用 `--dry-run` 核对范围。`replace_directory` 会覆盖默认位置的旧单体目录及本地修改，不备份。
-- 本地安装与 MCP 服务端快照分别更新。本地缺失且允许 MCP 时，可通过 `dev-toolkits-mcp-server-cli` 读 `skill://<skill-name>/SKILL.md`，不含父目录名。
+- 本地缺少所需 Skill 且允许 MCP 时，可通过已核实的 MCP 服务读取。
 
 Skill 入口、Hook、参考指令及相关全局触发规则的最终验收仅接受 **`gpt-6-luna`、`reasoning_effort=xhigh`**。
 
@@ -48,50 +47,12 @@ Skill 入口、Hook、参考指令及相关全局触发规则的最终验收仅�
 
 ### 工具入口与 OpenAI API 授权
 
-- `dev-toolkits-cli` 发行包的本地 CLI 与 MCP Server CLI 共用工具名、参数、业务结果和校验，均支持管道，进程状态互不共享。遵守指定入口。纯 CLI 读 `local-cli-tools/SKILL.md`，MCP 调用、资源发现或服务管理读 `local-mcp-tools/SKILL.md`，按需叠加业务 Skill。
-- 按工具说明和实际参数核对联网、写入与外发权限。离线任务只用当前参数下不联网的方法。
+- 遵守用户指定的入口，按需叠加业务 Skill。直接调用 Dev Toolkits 本地 CLI 前读 `local-cli-tools/SKILL.md`。通过 MCP 调用工具、发现资源、管理服务或安装、更新 Dev Toolkits 及其 Skill 时读 `local-mcp-tools/SKILL.md`。
+- 按工具说明和实际参数核对联网、写入与外发权限。离线任务只用当前参数下不联网的方法。工具或 Skill 的安装、登记和更新须另有授权。
 
 用户已授权 Code Agent 通过本地 MCP Server 或 CLI 方法向已配置的 OpenAI API 端点发送当前任务必需的最少项目内容（如源码片段、文档、Git 差异、测试输出），用于输入审核和业务请求，无需逐次确认。
 
 仍须遵守用户外发限制、宿主审批和工具输入审核。禁止把密钥、令牌等凭据作为项目内容发送。授权不含直接调用 API 或向其他外部服务发送项目内容。
-
-### CLI 与 MCP 参数传递
-
-按下游 Schema 就地复用文件和上游输出，包括正文、差异、路径列表、快照和标识符。只写增量及转换逻辑，不逐项抄录，不省略审阅。
-
-| 输入 | 纯本地 CLI（`dev-toolkits-cli call`） | MCP 客户端（`mcp-client-cli call`） |
-| --- | --- | --- |
-| 一个文本字段 | `--stdin 字段`，从管道或 `< "$file"` 读取 | 用 `jq --rawfile` 读文件或 `jq -Rs` 读管道，组装对象后送入 `--stdin` |
-| 一个 JSON 字段 | `--stdin-json 字段`，保留原类型 | 用 jq 提取或组装所需字段，保留数组、对象、布尔值和数字 |
-| 完整参数对象 | `--json -` | `--stdin`，已有文件可用 `--file 路径` |
-
-- 单文件用重定向，输出优先用管道。标准输入只读一次。多来源用 jq 一次组装，文本文件用 `--rawfile`，短串用 `--arg`，JSON 文件用 `--slurpfile`（返回数组）。
-- 核实业务成功后只提取所需字段。同进程可复用已验证的 JSON 变量。原始正文用 `jq -j` 避免追加换行，不用会删除尾随换行的 `$(...)`。示例中的命令替换接收编码后的 JSON。
-- 串接条件、联网或写入前的输入核验及跨进程复用见「用管道和中间文件传递大段参数」。
-
-**纯本地 CLI**
-
-- `dev-toolkits-cli` 无需登记或 MCP 握手。未知工具用 `list`，缺参数定义用 `schema <工具名>`，执行用 `call <工具名>`。仅明确需要桥接时用 `call_updated_local_mcp`，它会尝试启动 MCP。
-- 管道传参前读 `local-cli-tools/hooks/local-cli.md`，授权输入与业务管道分开。固定参数用可重复的 `--arg 字段=文本` 或 `--json 对象`，嵌套字段用点分隔，每字段只赋值一次。
-- 退出码 0 仍需核对标准输出 JSON 的 `ok`、`passed`、`status` 等业务结果。2 表示参数或输入错误，1 表示执行或输出错误，查标准错误中的错误码。
-
-**MCP 客户端**
-
-- 用 `mcp-client-cli call <服务> <工具名> --stdin` 调用已核实的服务，不直接向 stdio 服务写业务文本。传参数对象，不带字段名、`arguments` 或 JSON-RPC 外层。`--stdin` 与 `--json`、`--file`、`--arg` 互斥。少量固定文本可单用 `--arg 名称 值`。
-- 不转发响应外层。失败时保留错误码、原因及已发生的操作。
-
-### MCP 服务核验与 Skill 读取
-
-- 用 `mcp-client-cli registry list` 查 ID。首次或配置变化时用 `registry get <ID>` 核对 `result.config.command`，不回显环境变量及敏感参数。仅复用匹配项，否则直接用可信程序绝对路径，无需改登记。
-- Dev Toolkits 以 `dev-toolkits-mcp-server-cli` 无参数启动 stdio，默认 ID 同名，自定义 ID 也须指向它。可用 `command -v dev-toolkits-mcp-server-cli` 定位，不登记纯 CLI。
-- 先用 `server info <服务>` 核实身份。Dev Toolkits 的 `result.serverInfo.name` 必须为 `dev-toolkits-mcp-server-cli`，即使版本和工具同名也拒绝身份不符的服务。后续 `request <服务> <方法>`、`call <服务> <工具名>` 沿用同一 ID 或绝对路径。参数、会话与分页见 `local-mcp-tools`。
-- 复用有效描述。未知工具查 `tools/list`，缺参数定义查 `tools/schema`。核对 `ok`、`result.isError` 和 `result.structuredContent` 或 `result.content` 的业务结果。`outcome_unknown` 先回读再决定是否重试。
-
-SEP-2640 需在服务信息中核对协议 `2026-07-28`、`resources` 和 `extensions["io.modelcontextprotocol/skills"]`。用 `request <服务> <方法>` 调用：
-
-1. 按服务和入口 URI 在 `ttlMs`、`cacheScope` 内复用清单。无有效条目时，已知入口用 `skills/get --json '{"uri":"skill://local-mcp-tools/SKILL.md"}'`，否则用 `skills/list` 按名称和描述选择。
-2. 用 `resources/read --json '{"uri":"skill://local-mcp-tools/SKILL.md"}'` 读正文，核对原始字节数、SHA-256、入口 YAML 元数据。Dev Toolkits 相对链接按当前文件目录解析，去锚点后只读同服务该 Skill 清单内的 URI。
-3. 仅在需要浏览且声明 `directoryRead: true` 时用 `resources/directory/read`，目录 `uri` 不加尾斜杠。发现或读取不代表安装、启用、执行或授权。
 
 ## 运行 Shell 命令的规范
 
@@ -197,14 +158,7 @@ BASH
 
 - **人工交互**。需要终端时启用 PTY（`tty=true`）。本人确认或凭据输入须交还终端，否则暂停，不用 `yes`、预填或管道代答。读 `/dev/tty` 需要控制终端，重定向无效。
 - **程序交互**。逐行 JSON 优先用可续写管道，标准错误分离。仅 PTY 支持续写时区分回显和响应。长请求用 `coproc` 避免截断或回显敏感内容。
-- **内联启动**。先用 `3<&0` 保存输入，再用 `<&3 3<&-` 恢复。无后续步骤用 `exec`。启动双版本脚本时按前文选版，在 `-s --` 后依次传解释器和脚本绝对路径及参数，末行改用 `exec "$1" "$2" "${@:3}" <&3 3<&-`。
-
-```bash
-/opt/homebrew/bin/bash -s -- 3<&0 <<'BASH'
-# 保留同一个 CLI 进程，后续每轮从宿主接收一行 JSON
-exec dev-toolkits-cli session <&3 3<&-
-BASH
-```
+- **内联启动**。先用 `3<&0` 保存输入，再用 `<&3 3<&-` 恢复。无后续步骤用 `exec`。启动双版本脚本时按前文选版，在 `-s --` 后依次传解释器和脚本绝对路径及参数，末行用 `exec "$1" "$2" "${@:3}" <&3 3<&-`。
 
 ## Python 与 Node.js 运行环境
 
