@@ -150,7 +150,7 @@ BASH
 - 下游会写入或联网时，先单独完成上游处理，核对各步退出状态、结果完整性、范围和授权。失败或结果不明时停止。仅启用 `pipefail` 无法阻止下游提前执行。
 - 将核实过的文件通过管道或输入重定向 `<` 送到目标命令的标准输入，按需指定接收字段。支持文件参数时也可直接传路径。全文留在本地审阅，只回显必要的数量、摘要和异常。用后清理本次创建且无需保留的临时文件。
 
-需要报告各段退出码时，在管道下一行用一次数组赋值同时保存 `$?` 和 `PIPESTATUS`。分两次赋值会覆盖尚未读取的状态。下面从 `selected.json` 数组筛选并计数，只返回数量和状态。示例需要在失败后读取状态，因此不启用自动失败退出。
+管道结束后立即用一次赋值保存 `$?` 和 `PIPESTATUS`，避免覆盖状态。下面用 Bash 5.0 的 `EPOCHREALTIME` 标记完成时间，诊断写入标准错误，标准输出只留计数。为捕获失败状态，不启用自动失败退出。
 
 ```bash
 /opt/homebrew/bin/bash -s -- 'selected.json' <<'BASH'
@@ -162,7 +162,7 @@ jq -c '
 ' < "${1:?缺少记录文件路径}" | wc -l
 # 紧接管道一次取出整体和各段状态，避免后续命令覆盖
 status=("$?" "${PIPESTATUS[@]}")
-printf '整体=%s 筛选=%s 计数=%s\n' "${status[@]}" >&2
+printf '[%s] 整体=%s 筛选=%s 计数=%s\n' "$EPOCHREALTIME" "${status[@]}" >&2
 exit "${status[0]}"
 BASH
 ```
@@ -175,13 +175,13 @@ BASH
 - **保留在项目中或随项目分发的 Bash 脚本**须兼容 macOS 系统 Bash 3.2，即使本次只执行一次。从内联命令转成项目文件时，改写所有高版本用法，例如读取逐行文本时用 `while IFS= read -r` 循环替代 `mapfile -t`，NUL 分隔的记录用 `read -r -d ''`。脚本入口使用 `#!/bin/bash`，不得依赖 Homebrew Bash。
 - 在本机验证项目脚本时，由上述 Homebrew Bash 命令正文显式调用 `/bin/bash -n script.sh` 检查语法，再用 `/bin/bash script.sh` 在可控输入下核对输出与退出状态。仅做语法检查无法发现缺失的内置命令。
 
-### Bash 4.4 起：读取路径清单与检查变量
+### 路径清单、配置值和函数选项
 
-处理已核实、以 NUL 分隔的小型路径清单时，用 `mapfile -d '' -t` 保留文件名中的空格和换行。下面只显示第一条路径的 Shell 引用形式。实际传参仍用原值。
+Bash 4.4 的 `mapfile -d '' -t` 按 NUL 读取小型路径清单。Bash 5.2 的 `%.80Q` 先截取原值的前 80 字节，再按 Shell 规则引用。预览只用于显示，传参仍用原值。
 
 ```bash
 /opt/homebrew/bin/bash -s -- 'paths.nul' <<'BASH'
-# 去掉记录分隔符，不按文件名里的换行拆分
+# 保留文件名中的空格和换行
 if ! mapfile -d '' -t paths < "$1"
 then
   exit 1
@@ -190,24 +190,24 @@ fi
 printf '路径数=%d\n' "${#paths[@]}"
 if (( ${#paths[@]} ))
 then
-  printf '首项=%s\n' "${paths[0]@Q}"
+  printf '首项预览=%.80Q\n' "${paths[0]}"
 fi
 BASH
 ```
 
-诊断变量时，`@a` 显示属性，`@A` 显示声明或赋值形式。后者包含值，只用于非敏感数据。`@E` 解释转义，`@P` 按提示符规则展开，后者可能执行命令替换。两者只用于可信固定格式。
+Bash 5.1 的 `@L` 将模式名转为小写。Bash 4.4 的 `@a`、`@A` 分别显示属性和声明，`@Q` 引用完整值。仅诊断非敏感数据。`@E` 解释转义，`@P` 展开提示符且可能执行命令替换，两者只用可信固定格式。
 
 ```bash
-/opt/homebrew/bin/bash -s -- <<'BASH'
-# 检查只读配置，并用固定格式标出当前工作目录
-readonly mode=preview
+/opt/homebrew/bin/bash -s -- 'Preview' <<'BASH'
+# 统一模式名的大小写，保留目录原貌
+readonly mode="${1@L}"
 location='目录=\w'
 heading='\n配置属性'
 printf '%s%s=%s 声明=%s\n' "${location@P}" "${heading@E}" "${mode@a}" "${mode@A}"
 BASH
 ```
 
-函数临时修改 `set` 选项时，用 `local -` 在返回时恢复。它不恢复 `shopt` 选项。下面的函数只在整条管道成功时报告计数。
+Bash 4.4 的 `local -` 在函数返回时恢复 `set` 选项，不影响 `shopt`。
 
 ```bash
 /opt/homebrew/bin/bash -s -- 'AGENTS.md' <<'BASH'
@@ -229,7 +229,7 @@ BASH
 
 ### Bash 5.3 起：当前 Shell 中的命令替换
 
-通常用 `$(command)` 隔离状态。需要保留函数对当前 Shell 的修改时，`${ command; }` 捕获标准输出并去掉末尾换行。`${| command; }` 取局部 `REPLY` 的值，保留末尾换行，标准输出仍通向调用方。左花括号后须有空白或 `|`，末条命令用换行或分号结束。
+用 `$(command)` 隔离状态。需保留当前 Shell 的修改时，`${ command; }` 捕获标准输出并去掉末尾换行，`${| command; }` 取局部 `REPLY`，保留末尾换行且不截获标准输出。
 
 ```bash
 /opt/homebrew/bin/bash -s -- 'README.md' <<'BASH'
@@ -261,7 +261,7 @@ BASH
 
 ```bash
 /opt/homebrew/bin/bash -s -- <<'BASH'
-# 没有匹配时跳过循环，跳过名称以 .log 结尾的目录
+# 忽略未匹配的模式和以 .log 结尾的目录
 shopt -s nullglob
 GLOBSORT=-mtime
 for path in ./*.log
@@ -277,7 +277,7 @@ exit 1
 BASH
 ```
 
-需要复用补全结果时，`compgen -V` 直接写入索引数组。只需打印时直接用 `compgen`。
+`compgen -V` 将补全结果写入索引数组，便于复用。
 
 ```bash
 /opt/homebrew/bin/bash -s -- 'read' <<'BASH'
