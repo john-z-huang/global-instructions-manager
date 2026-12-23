@@ -228,7 +228,7 @@ BASH
 需要多轮输入时只启动一次。例如用 `exec_command` 启动，保留返回的 `session_id`，用 `write_stdin` 向同一进程续写。每轮先读完整提示或响应，再决定下一步。暂无输出时用空 `chars` 继续读取，不重复发送。进程退出后检查退出码，不再向旧会话写入。
 
 - **人工交互**。菜单或确认提示需要终端时启用 PTY（如 `tty=true`）。需要本人确认或输入凭据时交还终端，无法交还时暂停该步骤，不能用 `yes`、预填答案或业务管道代答。程序明确读 `/dev/tty` 时须有可用的控制终端，仅重定向标准输入无效。
-- **程序交互**。逐行 JSON 协议优先用可持续写入的管道。宿主只有启用 PTY 才能续写时，区分输入回显与真实响应。长请求用脚本通过 `coproc` 等专用管道收发，避免终端截断或回显敏感内容。不要把标准错误混入 JSON。
+- **程序交互**。逐行 JSON 协议优先用可持续写入的管道。宿主只有启用 PTY 才能续写时，区分输入回显与真实响应。长请求用 `coproc` 管道收发，避免终端截断或回显敏感内容。不要把标准错误混入 JSON。
 - **内联启动**。here-document 会占用标准输入。先用 `3<&0` 保存宿主输入，再用 `<&3 3<&-` 恢复给交互程序。启动器无后续步骤时用 `exec`。启动交互脚本文件时，将下例最后一条命令换为 `exec /bin/bash "$1" <&3 3<&-`，在 `-s --` 后传入项目脚本路径。一次性脚本用 `/opt/homebrew/bin/bash`。
 
 ```bash
@@ -238,12 +238,110 @@ exec dev-toolkits-cli session <&3 3<&-
 BASH
 ```
 
-**Issue / PR 草稿**按 `local-cli-tools/references/drafts.md` 处理。纯 CLI 的 `session` 每轮收发一行 JSON，含 `tool` 和 `arguments`。用 `jq -c` 生成单行请求，以一个真实换行结束。不要重复启动 `call`。MCP 入口用 `mcp-client-cli session open "$server"`，后续在同一注册表和服务上用 `call "$server" 工具名 --session "$id" --stdin` 传参数对象。终端会话 ID、MCP 连接 ID 和草稿 ID 不能混用。
+**Issue / PR 草稿**按 `local-cli-tools/references/drafts.md` 操作。纯 CLI 每行收发一个 JSON 对象。MCP 则用 `mcp-client-cli session open "$server"`，在相同服务和注册表上用 `call "$server" 工具名 --session "$id" --stdin`，结束时用 `session close`。终端、MCP 连接和草稿的 ID 不通用。
 
-1. **起草**。核实外发授权后调用 `start_issue_pr_draft`，传 `arguments.request`，其中包含唯一的 `request_id`（16–120 字符）和 `draft`（`kind` 为 `issue` 或 `pr`，`facts` 为已核实的事实）。从回执保存 `draft_session_id` 和 `revision`，缺事实时也要保留已返回的版本。
-2. **修订**。调用 `revise_issue_pr_draft`，在 `request` 中复用草稿 ID，将最新 `revision` 传给 `expected_revision`，新请求使用新 ID。只传增量反馈 `feedback` 或短稿补证 `facts`，不重发旧稿。版本冲突或结果不明时先用 `get_issue_pr_draft` 回读，不盲重试。
-3. **取稿**。仅在业务 `ok=true` 且候选 `adoptable=true` 时审阅定稿。起草或修订结果取 `candidate.title`、`candidate.content`，回读时从 `result.candidate` 取值。定稿后用 `jq -j` 原样写入任务专用标题文件和 Markdown 正文文件，核实后复用路径，不手抄全文。发布须有明确授权。
-4. **收尾**。取稿完成后调用 `close_issue_pr_draft`，确认 `status=closed`。回读和关闭都直接传 `draft_session_id`。纯 CLI 关闭写端发送 EOF（终端空行处可用 Ctrl-D），核对退出状态。MCP 用 `session close` 关闭连接。进程退出或草稿过期后，旧 ID 不能恢复草稿。
+#### 用 coproc 和 jq 增量修订 Issue / PR
+
+下例在本机用 Bash 5.x 替代上面的直接启动方式。先核实外发授权和输入文件。首参数选 `issue` 或 `pr`，第二个是事实文件。每轮读完摘要后用 `write_stdin` 发送一行，路径含空格也不加引号。起草和修订会联网，先确认增量文件可外发。
+
+- `facts 补证.txt` 只追加新事实，`feedback 意见.txt` 只传修改要求。每次先审阅文件，不重传旧稿。短稿缺事实时用 `facts`。
+- `get` 回读。版本冲突或结果不明时先回读核实，禁止盲重发。进程退出或过期后旧 ID 失效。
+- 在输出的私有目录审阅 `reply.json` 中的候选和提示。核对事实、审阅提示及 PR 的 Issue 关联后发 `save`，放弃用 `quit`。定稿只提取一次，核实后将 `title.txt` 和 `body.md` 的绝对路径作为 `title_file`、`body_file` 复用。发布须另有明确授权。用完清理任务副本。
+
+```bash
+/opt/homebrew/bin/bash -s -- issue facts.txt 3<&0 <<'BASH'
+# 长文本走协程管道，终端只传短指令
+set -euo pipefail
+umask 077
+dir=$(mktemp -d "${TMPDIR:-/tmp}/draft.XXXXXXXX")
+printf '审阅目录 %s\n' "$dir"
+coproc dev-toolkits-cli session
+pid=$COPROC_PID
+writer=${COPROC[1]}
+reader=${COPROC[0]}
+
+# 在父 Shell 中一问一答，标准错误独立保留
+exchange() {
+  printf '%s\n' "$1" >&"$writer"
+  IFS= read -r -u "$reader" reply
+}
+state='{}'
+kind=$1
+send_round() {
+  # 版本来自回执，长文本只读取本轮文件
+  request=$(jq -ec --arg op "$1" --arg kind "$kind" --arg id "draft-$EPOCHREALTIME" --rawfile text "$2" '
+    # 回读只需草稿 ID，revision 保持数字类型
+    if $op == "get" then {tool:"get_issue_pr_draft", arguments:{draft_session_id} }
+    else
+      (if $op == "start" then {draft:{kind:$kind, facts:$text} }
+       else {draft_session_id, expected_revision:.revision, ($op):$text} end) as $args |
+      {tool:(if $op == "start" then "start_issue_pr_draft" else "revise_issue_pr_draft" end),
+       arguments:{request:($args + {request_id:$id})} }
+    end' <<< "$state")
+  exchange "$request"
+  # 回执留在本地，冲突时保留已有 ID；缺证也可能推进版本
+  printf '%s\n' "$reply" > "$dir/reply.json"
+  jq -c '
+    # 只回显本轮决策所需字段
+    {revision,status,error_code,missing_facts,adoptable:(.result // .).adoptable}
+  ' <<< "$reply"
+  state=$(jq -ec --argjson old "$state" '
+    # 不自行递增版本
+    if .draft_session_id and .revision != null then {draft_session_id,revision}
+    elif $old.draft_session_id then $old else error("未建立草稿") end
+  ' <<< "$reply")
+}
+send_round start "$2"
+# 错误指令只提示，保留当前会话
+while read -r action file <&3
+do
+  case "$action" in
+    facts|feedback)
+      if [[ -f $file && -r $file && -s $file ]]
+      then
+        send_round "$action" "$file"
+        continue
+      fi ;;
+    get)
+      send_round get /dev/null
+      continue ;;
+    quit) break ;;
+    save)
+      # 回读结果多一层 result，拒绝未通过或处理中的候选
+      if candidate=$(jq -ec '
+        # 取已审阅的同一版标题和正文
+        select(.ok == true and (.status // "idle") == "idle") |
+        (.result // .) | select(.ok == true and .adoptable == true) | .candidate |
+        select((.title | test("^[^\\r\\n]+$")) and (.content | test("\\S")))
+      ' <<< "$reply")
+      then
+        jq -ej '
+          # 标题不附加换行
+          .title
+        ' <<< "$candidate" > "$dir/title.txt"
+        jq -ej '
+          # 保留 Markdown 正文原有换行
+          .content
+        ' <<< "$candidate" > "$dir/body.md"
+        break
+      fi ;;
+  esac
+  printf '请检查指令、输入文件或草稿状态\n' >&2
+done
+# 先释放草稿，再关闭协程写端并等待退出
+request=$(jq -ec '
+  # 关闭请求只需草稿 ID
+  {tool:"close_issue_pr_draft",arguments:{draft_session_id} }
+' <<< "$state")
+exchange "$request"
+jq -e '
+  # 确认已释放
+  .ok == true and .status == "closed"
+' <<< "$reply" >/dev/null
+exec {writer}>&-
+wait "$pid"
+BASH
+```
 
 ### 注释与审计
 
