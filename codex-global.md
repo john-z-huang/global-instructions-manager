@@ -14,10 +14,10 @@
 
 ## 审计可见性
 
-- **本机第一条命令就按「Bash 命令写法」执行，包括读取 Skill。** 终端工具提供 `shell` 参数时，每次显式设为 `/opt/homebrew/bin/bash`。命令正文用带引号的 here-document 交给 Homebrew Bash，避免用 `bash -c` 再包一层引号。
+- **本机第一条命令就按「Bash 命令写法」执行，包括读取 Skill。** 解释器、终端工具的 `shell` 参数和例外情况统一按「运行 Shell 命令的规范」处理。
 - 从第一条终端命令起，执行或展示前先在用户可见的对话中简述目的、顺序及依据、检查或修改范围、预期影响和成功标准。包括只读查询、环境探测、读取 Skill 和仅供用户运行的命令。无论是否加载 Skill，工具标题、审批提示或事后总结都不能替代事前说明。省略凭据和敏感参数，遵守授权、审批和沙箱限制。
 - 按目的分段。同一目标的相关命令可共用覆盖全部步骤的说明，同类操作注明范围和例外。目标、方案、范围或预期副作用变化时，先补充说明。独立操作优先拆开，不同仓库或验证目标必须分别调用，不用循环或串联减少调用次数。
-- 必须共用 Bash 进程时，每个逻辑步骤单独一行，不用分号或逻辑运算符挤在同一行。后续操作依赖中间判断时拆开调用，先核对并说明发现和下一步依据。前置失败则停止依赖步骤，说明为何仍能继续独立检查。
+- 必须共用 Bash 进程时，每个逻辑步骤单独一行，不用分号或逻辑运算符挤在同一行。同一任务内的输入校验和错误处理可直接写在正文中。后续操作需要 Agent 审阅中间结果时拆开调用，先核对并说明发现和下一步依据。前置失败则停止依赖步骤，说明为何仍能继续独立检查。
 - 每段结束根据各步输出、错误和可核实的退出状态简报结果。即使整段成功也检查中间错误。异常或中断时逐步区分成功、失败、未执行和无法确认，说明依据，不从末步推断全段。
 - 常驻程序启动后报告运行状态、就绪验证和停止方法。发出停止请求后核实退出再报告。
 
@@ -74,24 +74,21 @@
 
 ```bash
 /opt/homebrew/bin/bash -s -- "$HOME/.local/bin/dev-toolkits-mcp-server-cli" 'template.txt' <<'BASH'
-# 区分服务、工具和模板路径，保留参数中的空格
-declare -Ar request=(
-  [server]=${1:?缺少服务地址}
-  [tool]=get_codex_session_summary_guidance
-  [template]=${2:?缺少模板路径}
-)
+# 分别命名已核实的服务和本地输入文件
+server=${1:?缺少服务地址}
+template=${2:?缺少模板路径}
 # 此工具要求非空模板，先在本地拒绝无效输入
-if ! grep -q '[^[:space:]]' < "${request[template]}"
+if ! grep -q '[^[:space:]]' < "$template"
 then
   printf '%s\n' '请提供可读的非空模板' >&2
   exit 2
 fi
 # 只读调用，任一段失败都返回非零状态
 set -o pipefail
-jq -nce --rawfile text "${request[template]}" '
+jq -nce --rawfile text "$template" '
   # 保留模板末尾换行，问题使用数组
   {custom_template:$text, custom_questions:["哪些结果已核实？"]}
-' | mcp-client-cli call "${request[server]}" "${request[tool]}" --stdin | jq -ec '
+' | mcp-client-cli call "$server" get_codex_session_summary_guidance --stdin | jq -ec '
   # 检查客户端、工具和业务结果，只输出模板字符数
   .result.structuredContent as $out |
   if .ok == true and .result.isError != true and $out.ok == true
@@ -120,29 +117,22 @@ MCP Server 和 CLI 两种入口都须遵守用户对外发的具体限制、宿�
 
 ## 运行 Shell 命令的规范
 
-本机 macOS 的每条 Shell 命令从首次调用起都须显式使用 Homebrew 安装的 `/opt/homebrew/bin/bash`（Bash 5.x），涵盖辅助读取和提供给用户直接运行的命令。Zsh 仅可作启动器。用户指定其他 Shell，或正文在容器或远端执行时，按目标环境选择解释器。
+本机 macOS 上，Agent 自行执行或交给用户直接运行的命令，从首次辅助读取起都用 Homebrew Bash 5.x（`/opt/homebrew/bin/bash`）。终端工具支持 `shell` 参数时将其设为该路径。Zsh 仅可作启动器。用户指定其他 Shell 时遵从用户要求。容器和远端正文使用目标环境的解释器，本机启动命令仍遵循本机规范。保留在项目中的脚本遵循下文的兼容性要求。
 
 ### Bash 命令写法
 
-新写的本机内联命令统一用下方格式。终端工具的 `cmd` 直接接收从 `/opt/homebrew/bin/bash` 到末行 `BASH` 的整段文本。即使只读一行，或正文含有 `grep`、`sed`、`jq`、JSON 和引号，也不要再套 `-c`、`eval` 或一对外层引号。
+本机内联 Bash 命令统一用下方格式。终端工具的 `cmd` 直接接收从 `/opt/homebrew/bin/bash` 到末行 `BASH` 的整段文本。即使只读一行，或正文含有 `grep`、`sed`、`jq`、JSON 和引号，也不要再套 `-c`、`eval` 或一对外层引号。
 
 ```bash
 /opt/homebrew/bin/bash -s -- 'AGENTS.md' <<'BASH'
-# 文件不可读时用 Shell 引用形式显示路径，避免换行混入诊断信息
-readonly source_file=${1:?缺少指令文件路径}
-if [[ ! -f $source_file || ! -r $source_file ]]
-then
-  printf '无法读取指令文件 %s\n' "${source_file@Q}" >&2
-  exit 2
-fi
-# 仅列出一级和二级标题及其行号，保留 grep 的退出状态
-grep -nE '^#{1,2} ' < "$source_file"
+# 输出一级、二级标题及原始行号，保留 grep 的无匹配和读取错误状态
+grep -nE '^#{1,2} ' -- "${1:?缺少指令文件路径}"
 BASH
 ```
 
 - `<<'BASH'` 阻止外层 Shell 展开正文。正文内部照常写单引号、双引号和变量，结束标记 `BASH` 顶格独占一行。外层单引号内再写单引号会提前结束字符串，可能把正则中的 `|` 变成管道。
 - `-s --` 后的第一个参数就是 `"$1"`，不要加 `_`。只有维护旧的 `bash -c` 写法时才需要为 `$0` 留位。动态数据逐项引用，不能拼成代码。
-- here-document 已占用 Bash 的标准输入。业务命令另从文件、正文中的管道或独立的 here-document 读取数据。要直接接收外部管道时，可将一次性正文保存为临时脚本，用 `/opt/homebrew/bin/bash` 执行。
+- here-document 已占用 Bash 的标准输入。会读取标准输入的业务命令另从文件、正文中的管道或独立的 here-document 读取数据。要直接接收外部管道时，可将一次性正文保存为临时脚本，用 `/opt/homebrew/bin/bash` 执行。
 
 ### 生成 Shell 命令的可读性和可审计性的规范
 
@@ -160,40 +150,154 @@ BASH
 - 下游会写入或联网时，先单独完成上游处理，核对各步退出状态、结果完整性、范围和授权。失败或结果不明时停止。仅启用 `pipefail` 无法阻止下游提前执行。
 - 将核实过的文件通过管道或输入重定向 `<` 送到目标命令的标准输入，按需指定接收字段。支持文件参数时也可直接传路径。全文留在本地审阅，只回显必要的数量、摘要和异常。用后清理本次创建且无需保留的临时文件。
 
-需要报告各段退出码时，在管道下一行用一次数组赋值同时保存 `$?` 和 `PIPESTATUS`。分两次赋值会覆盖尚未读取的状态。下面从 `selected.json` 数组筛选并计数，只返回数量和状态。示例使用 Bash 5.1 起支持的键值交替写法，需在管道失败后继续取状态，因此不启用自动失败退出。
+需要报告各段退出码时，在管道下一行用一次数组赋值同时保存 `$?` 和 `PIPESTATUS`。分两次赋值会覆盖尚未读取的状态。下面从 `selected.json` 数组筛选并计数，只返回数量和状态。示例需要在失败后读取状态，因此不启用自动失败退出。
 
 ```bash
 /opt/homebrew/bin/bash -s -- 'selected.json' <<'BASH'
-# 预先声明状态表，避免在管道结束后声明变量而覆盖退出状态
-declare -A status
-readonly records_file=${1:?缺少记录文件路径}
 # 统计有路径的记录，保留管道中任一环节的失败
 set -o pipefail
 jq -c '
   # 每条记录输出一行 JSON，路径中的换行会被转义
   .[] | select(.path != null) | .path
-' < "$records_file" | wc -l
+' < "${1:?缺少记录文件路径}" | wc -l
 # 紧接管道一次取出整体和各段状态，避免后续命令覆盖
-status=(overall "$?" filter "${PIPESTATUS[0]}" count "${PIPESTATUS[1]}")
-printf '整体=%s 筛选=%s 计数=%s\n' \
-  "${status[overall]}" "${status[filter]}" "${status[count]}" >&2
-exit "${status[overall]}"
+status=("$?" "${PIPESTATUS[@]}")
+printf '整体=%s 筛选=%s 计数=%s\n' "${status[@]}" >&2
+exit "${status[0]}"
 BASH
 ```
 
 ### 按用途选择 Bash 语法
 
-- **本机直接执行的命令**（包括反复粘贴运行的命令）使用 Homebrew Bash。由 Agent 在该解释器内通过 `BASH_VERSINFO` 确定实际版本，按任务选用该版本支持的 Bash 4.x 和 5.x 特性，让数据结构和处理步骤一目了然。用 `declare -A` 表达键值映射，用 `mapfile -t` 逐行读入数组，用 `${name,,}` 统一小写。不要静默回退到系统 Bash。
-- Bash 5.1 起，并发任务可用 `wait -n -p finished_pid` 识别完成的进程并检查退出状态。需要在当前 Shell 中保留变量修改时，可用 Bash 5.3 的 `${ command; }` 捕获标准输出，或用 `${| command; }` 读取命令写入 `REPLY` 的值并保留末尾换行。需要隔离副作用时仍用 `$(command)`。
-- 用有业务含义的变量名区分输入、中间结果和输出。把重复或复杂的步骤提取为动词命名的函数，按需用 `local -n` 引用调用方数组。用数组组织命令参数并以 `"${args[@]}"` 传递。简单操作保持直接，避免为展示新语法堆叠展开式。
-- **保留在项目中或随项目分发的 Bash 脚本**须兼容 macOS 系统 Bash 3.2，即使本次只执行一次。从内联命令转成项目文件时，改写所有高版本用法，例如用 `while IFS= read -r` 循环替代 `mapfile`。脚本入口使用 `#!/bin/bash`，不得依赖 Homebrew Bash。
+- **本机内联命令和一次性临时脚本**按任务选用 Bash 4.x、5.x 特性。由 Agent 在 Homebrew Bash 中用 `BASH_VERSINFO` 判断实际版本。复用已核实的结果，使用依赖小版本的语法前先确认支持，不静默回退到系统 Bash。
+- 优先用能直接表达意图的写法。少量固定参数直接命名，动态键查找用 `declare -A`，多项参数用 `"${args[@]}"`。用函数复用逻辑、隔离状态或为复杂步骤命名。单次筛选可直接用 `grep`，无需先读入数组。
+- 需要按完成顺序跟踪并发任务时，Bash 5.1 起可用 `wait -n -p finished_pid`。先检查是否取得 PID，再关联任务并处理退出状态。
+- **保留在项目中或随项目分发的 Bash 脚本**须兼容 macOS 系统 Bash 3.2，即使本次只执行一次。从内联命令转成项目文件时，改写所有高版本用法，例如读取逐行文本时用 `while IFS= read -r` 循环替代 `mapfile -t`，NUL 分隔的记录用 `read -r -d ''`。脚本入口使用 `#!/bin/bash`，不得依赖 Homebrew Bash。
 - 在本机验证项目脚本时，由上述 Homebrew Bash 命令正文显式调用 `/bin/bash -n script.sh` 检查语法，再用 `/bin/bash script.sh` 在可控输入下核对输出与退出状态。仅做语法检查无法发现缺失的内置命令。
+
+### Bash 4.4 起：读取路径清单与检查变量
+
+处理已核实、以 NUL 分隔的小型路径清单时，用 `mapfile -d '' -t` 保留文件名中的空格和换行。下面只显示第一条路径的 Shell 引用形式。实际传参仍用原值。
+
+```bash
+/opt/homebrew/bin/bash -s -- 'paths.nul' <<'BASH'
+# 去掉记录分隔符，不按文件名里的换行拆分
+if ! mapfile -d '' -t paths < "$1"
+then
+  exit 1
+fi
+# 空清单只报告数量
+printf '路径数=%d\n' "${#paths[@]}"
+if (( ${#paths[@]} ))
+then
+  printf '首项=%s\n' "${paths[0]@Q}"
+fi
+BASH
+```
+
+诊断变量时，`@a` 显示属性，`@A` 显示声明或赋值形式。后者包含值，只用于非敏感数据。`@E` 解释转义，`@P` 按提示符规则展开，后者可能执行命令替换。两者只用于可信固定格式。
+
+```bash
+/opt/homebrew/bin/bash -s -- <<'BASH'
+# 检查只读配置，并用固定格式标出当前工作目录
+readonly mode=preview
+location='目录=\w'
+heading='\n配置属性'
+printf '%s%s=%s 声明=%s\n' "${location@P}" "${heading@E}" "${mode@a}" "${mode@A}"
+BASH
+```
+
+函数临时修改 `set` 选项时，用 `local -` 在返回时恢复。它不恢复 `shopt` 选项。下面的函数只在整条管道成功时报告计数。
+
+```bash
+/opt/homebrew/bin/bash -s -- 'AGENTS.md' <<'BASH'
+# 只在计数函数中检查整条管道的退出状态
+print_heading_count() {
+  local -
+  local count
+  set -o pipefail
+  # 读取失败时丢弃下游产生的计数
+  if ! count=$(sed -n '/^# /p' < "$1" | wc -l)
+  then
+    return 1
+  fi
+  printf '一级标题数=%d\n' "$count"
+}
+print_heading_count "$1"
+BASH
+```
+
+### Bash 5.3 起：当前 Shell 中的命令替换
+
+通常用 `$(command)` 隔离状态。需要保留函数对当前 Shell 的修改时，`${ command; }` 捕获标准输出并去掉末尾换行。`${| command; }` 取局部 `REPLY` 的值，保留末尾换行，标准输出仍通向调用方。左花括号后须有空白或 `|`，末条命令用换行或分号结束。
+
+```bash
+/opt/homebrew/bin/bash -s -- 'README.md' <<'BASH'
+# 记录已处理路径数，同时返回不含目录的名称
+processed=0
+report_file() {
+  ((++processed))
+  printf '%s\n' "${1##*/}"
+}
+name=${ report_file "$1"; }
+printf '已处理=%d 文件=%s\n' "$processed" "$name"
+BASH
+
+/opt/homebrew/bin/bash -s -- 'paths.nul' <<'BASH'
+# 只读第一条 NUL 结尾的路径，保留路径本身的尾随换行
+if first_path=${| IFS= read -r -d '' < "$1"; }
+then
+  printf '首项=%s\n' "${first_path@Q}"
+else
+  printf '未读到完整的路径记录\n' >&2
+  exit 1
+fi
+BASH
+```
+
+### Bash 5.3 起：路径排序和候选项收集
+
+`GLOBSORT` 控制路径展开顺序。只在本次命令内按修改时间倒序排列，避免解析 `ls` 输出。
+
+```bash
+/opt/homebrew/bin/bash -s -- <<'BASH'
+# 没有匹配时跳过循环，跳过名称以 .log 结尾的目录
+shopt -s nullglob
+GLOBSORT=-mtime
+for path in ./*.log
+do
+  if [[ -f $path ]]
+  then
+    printf '最新日志=%s\n' "${path@Q}"
+    exit 0
+  fi
+done
+printf '当前目录没有日志文件\n' >&2
+exit 1
+BASH
+```
+
+需要复用补全结果时，`compgen -V` 直接写入索引数组。只需打印时直接用 `compgen`。
+
+```bash
+/opt/homebrew/bin/bash -s -- 'read' <<'BASH'
+# 统计并列出指定前缀的 Bash 内置命令，避免拆分命令输出
+if compgen -V builtins -b -- "$1"
+then
+  printf '匹配数=%d\n' "${#builtins[@]}"
+  printf '%s\n' "${builtins[@]}"
+else
+  printf '没有匹配的内置命令\n' >&2
+  exit 1
+fi
+BASH
+```
 
 ### 在终端运行 JavaScript 和 Python
 
 先核对项目根、运行时版本、模块类型和依赖。JavaScript 示例使用 Node.js，执行遵循项目配置。Python 用已确认的项目解释器或项目约定的 `uv run -- python`。兼容 Python 3.14 且无其他要求的独立任务可用 uv 托管环境。
 
-本机执行和交付的 Python、Node.js 命令都须由绝对路径的 Bash 启动。代码正文固定，业务参数逐项加引号，用 `"$@"` 原样转发。
+本机内联调用 Python、Node.js 时沿用「Bash 命令写法」。代码正文固定，业务参数逐项加引号，用 `"$@"` 原样转发。
 
 - **默认按下方示例写两层注释**，用带单引号分隔符的 here-document 传入源码，防止 Shell 展开。Node.js 用 `node -`，参数紧跟 `-`，从 `process.argv[2]` 读取。
 - 程序需另读标准输入时，用脚本文件或带注释的内联代码。Node.js 内联用 `node -e`，参数前加 `--`，从 `process.argv[1]` 读取。
@@ -204,13 +308,7 @@ BASH
 
 ```bash
 /opt/homebrew/bin/bash -s -- 'docs/my file.txt' 'src/main.py' <<'BASH'
-# 确认至少传入一个路径，避免无参数时静默成功
-if [[ ! -v 1 ]]
-then
-  printf '%s\n' '请至少提供一个路径' >&2
-  exit 2
-fi
-# 将路径作为单个参数传给 Python，保留空格
+# 将每个路径作为独立参数传给 Python，保留空格
 python3 - "$@" <<'PY'
 # 只提取文件名，不访问文件系统
 import sys
@@ -221,13 +319,7 @@ PY
 BASH
 
 /opt/homebrew/bin/bash -s -- 'docs/my file.txt' 'src/main.py' <<'BASH'
-# 确认至少传入一个路径，避免无参数时静默成功
-if [[ ! -v 1 ]]
-then
-  printf '%s\n' '请至少提供一个路径' >&2
-  exit 2
-fi
-# 将路径作为单个参数传给 Node.js，保留空格
+# 将每个路径作为独立参数传给 Node.js，保留空格
 node - "$@" <<'JS'
 // 跳过解释器和标准输入标记，只提取文件名
 const { basename } = require("node:path");
