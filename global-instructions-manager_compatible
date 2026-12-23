@@ -1,0 +1,26 @@
+#!/bin/bash
+# 兼容版最低 Bash 3.2，可独立运行。
+if (( BASH_VERSINFO[0] < 3 || (BASH_VERSINFO[0] == 3 && BASH_VERSINFO[1] < 2) )); then
+    printf '%s\n' '需要 Bash 3.2 或更新版本。' >&2
+    exit 2
+fi
+set -eu
+
+# 直接拆分脚本路径，避免 dirname 的命令替换吞掉目录名末尾的换行。
+entry=${BASH_SOURCE[0]}
+[[ $entry == */* ]] || entry=./$entry
+location=${entry%/*}/
+root=$(CDPATH= cd -P -- "$location" && printf '%s/' "$PWD")
+
+# 只转换已公开的旧参数，未知命令仍由 Python 校验。
+case ${1:-} in
+    --agents-install|--agents-update|--agents-show)
+        action=${1#--agents-}
+        shift
+        set -- "$action" "$@"
+        ;;
+    "") set -- --help ;;
+esac
+
+# 忽略用户环境、字节码缓存和 site 初始化，始终运行同目录的实现。
+exec python3 -I -B -S "${root}global_instructions_manager.py" "$@"

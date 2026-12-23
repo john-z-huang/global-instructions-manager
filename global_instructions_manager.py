@@ -12,7 +12,8 @@ import stat
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
@@ -142,8 +143,7 @@ def _render(template: bytes, home: Path) -> bytes:
     return text.encode("utf-8")
 
 
-def _metadata(path: Path) -> dict:
-    data, _ = _read_regular(path, label="全局 AGENTS 元数据")
+def _parse_metadata_digest(data: bytes) -> str:
     try:
         value = json.loads(data)
         if (
@@ -157,7 +157,7 @@ def _metadata(path: Path) -> dict:
             or not re.fullmatch(r"[0-9a-f]{64}", value["rendered_sha256"])
         ):
             raise ValueError
-        return value
+        return value["rendered_sha256"]
     except (ValueError, TypeError, KeyError, UnicodeError):
         raise GlobalAgentsError("全局 AGENTS 元数据无效；拒绝更新并保留现场") from None
 
@@ -174,7 +174,19 @@ def _target_paths() -> tuple[Path, Path, Path]:
     return target, parent / METADATA_NAME, parent / LOCK_NAME
 
 
-def _snapshot(target: Path, metadata_path: Path) -> dict:
+@dataclass(frozen=True, slots=True)
+class _Snapshot:
+    target_bytes: bytes | None
+    target_mode: int | None
+    metadata_bytes: bytes | None
+    current_digest: str | None
+    status: str
+
+    def matches_managed(self, rendered: bytes) -> bool:
+        return self.status == "managed" and self.target_bytes == rendered
+
+
+def _snapshot(target: Path, metadata_path: Path) -> _Snapshot:
     target_exists = _lexists(target)
     metadata_exists = _lexists(metadata_path)
     if target.is_symlink() or metadata_path.is_symlink():
@@ -182,58 +194,41 @@ def _snapshot(target: Path, metadata_path: Path) -> dict:
     target_bytes = target_mode = None
     if target_exists:
         target_bytes, target_mode = _read_regular(target, label="全局 AGENTS 目标")
-    metadata_bytes = metadata_value = None
+    metadata_bytes = managed_digest = None
     if metadata_exists:
         metadata_bytes, _ = _read_regular(metadata_path, label="全局 AGENTS 元数据")
-        metadata_value = _metadata(metadata_path)
-    if metadata_value is not None and target_bytes is None:
-        raise GlobalAgentsError("全局 AGENTS 元数据存在但目标缺失；拒绝自动修复")
-    if target_bytes is None:
+        managed_digest = _parse_metadata_digest(metadata_bytes)
+    current_digest = _digest(target_bytes) if target_bytes is not None else None
+    if current_digest is None:
+        if managed_digest is not None:
+            raise GlobalAgentsError("全局 AGENTS 元数据存在但目标缺失；拒绝自动修复")
         status = "missing"
-    elif metadata_value is None:
+    elif managed_digest is None:
         status = "unmanaged"
-    elif _digest(target_bytes) != metadata_value["rendered_sha256"]:
+    elif current_digest != managed_digest:
         status = "locally_modified"
     else:
         status = "managed"
-    return {
-        "target_exists": target_exists,
-        "target_bytes": target_bytes,
-        "target_mode": target_mode,
-        "metadata_exists": metadata_exists,
-        "metadata_bytes": metadata_bytes,
-        "metadata_value": metadata_value,
-        "status": status,
-    }
-
-
-def _state_identity(snapshot: dict) -> tuple:
-    return (
-        snapshot["target_exists"],
-        snapshot["target_bytes"],
-        snapshot["target_mode"],
-        snapshot["metadata_exists"],
-        snapshot["metadata_bytes"],
-    )
+    return _Snapshot(target_bytes, target_mode, metadata_bytes, current_digest, status)
 
 
 def _classify(
-    snapshot: dict, rendered: bytes, *, adopt: bool, replace_local: bool
+    snapshot: _Snapshot, rendered: bytes, *, adopt: bool, replace_local: bool
 ) -> tuple[str, str | None]:
-    target_bytes = snapshot["target_bytes"]
-    if not snapshot["target_exists"]:
+    target_bytes = snapshot.target_bytes
+    if snapshot.target_bytes is None:
         return "create", None
     if target_bytes == rendered:
-        if snapshot["status"] == "unmanaged" and adopt:
+        if snapshot.status == "unmanaged" and adopt:
             return "adopt_metadata", None
-        if snapshot["status"] == "locally_modified":
+        if snapshot.status == "locally_modified":
             if not replace_local:
                 return "repair_metadata", "replace_local"
             return "repair_metadata", None
         return "unchanged", None
-    if snapshot["status"] == "unmanaged":
+    if snapshot.status == "unmanaged":
         return "adopt", None if adopt else "adopt"
-    if snapshot["status"] == "locally_modified":
+    if snapshot.status == "locally_modified":
         return "replace_local", None if replace_local else "replace_local"
     return "update", None
 
@@ -270,13 +265,10 @@ def _backup(parent: Path, original: bytes) -> Path:
             stream.flush()
             os.fsync(fd)
     except OSError:
-        os.close(fd)
         raise GlobalAgentsError("写入 AGENTS.md 备份失败；目标保持不变") from None
     finally:
-        try:
+        with suppress(OSError):
             os.close(fd)
-        except OSError:
-            pass
     try:
         verified, _ = _read_regular(path, label="AGENTS.md 备份")
     except GlobalAgentsError:
@@ -343,10 +335,8 @@ def _require_noreplace_support() -> None:
 def _cleanup_agents_stage(raw_fd: int | None, temporary: Path) -> None:
     """尽力释放未移交的描述符和暂存文件，保留原始发布错误。"""
     if raw_fd is not None:
-        try:
+        with suppress(OSError):
             os.close(raw_fd)
-        except OSError:
-            pass
     try:
         temporary.unlink()
     except FileNotFoundError:
@@ -458,21 +448,18 @@ def _diff(current: bytes | None, rendered: bytes, target: Path) -> str:
 
 
 def _result_base(
-    source_name: str, template: bytes, rendered: bytes, target: Path, snapshot: dict
+    source_name: str,
+    template: bytes,
+    rendered: bytes,
+    target: Path,
+    snapshot: _Snapshot,
 ) -> dict:
-    current = snapshot["target_bytes"]
-    if not snapshot["target_exists"]:
-        status = "missing"
-    elif current == rendered and snapshot["status"] == "unmanaged":
+    matches = snapshot.target_bytes == rendered
+    status = snapshot.status
+    if status == "managed":
+        status = "up_to_date" if matches else "managed_outdated"
+    elif status == "unmanaged" and matches:
         status = "unchanged_unmanaged"
-    elif current == rendered and snapshot["status"] == "managed":
-        status = "up_to_date"
-    elif snapshot["status"] == "unmanaged":
-        status = "unmanaged"
-    elif snapshot["status"] == "locally_modified":
-        status = "locally_modified"
-    else:
-        status = "managed_outdated"
     return {
         "ok": True,
         "target": str(target),
@@ -480,14 +467,14 @@ def _result_base(
         "status": status,
         "source_sha256": _digest(template),
         "rendered_sha256": _digest(rendered),
-        "current_sha256": _digest(current) if current is not None else None,
-        "managed": snapshot["status"] == "managed",
+        "current_sha256": snapshot.current_digest,
+        "managed": snapshot.status == "managed",
     }
 
 
 def _preview_agents_update(
     result: dict,
-    snapshot: dict,
+    snapshot: _Snapshot,
     rendered: bytes,
     plan_action: str,
     required_flag: str | None,
@@ -498,7 +485,7 @@ def _preview_agents_update(
     changed = plan_action != "unchanged"
     backup_name = (
         f"AGENTS_BAK_{_backup_timestamp()}.md"
-        if snapshot["target_exists"] and target_will_change
+        if snapshot.target_bytes is not None and target_will_change
         else None
     )
     conflict = None
@@ -526,7 +513,7 @@ def _preview_agents_update(
         "conflict": conflict,
         "backup_name": backup_name,
         "backup_collision": backup_collision,
-        "diff": _diff(snapshot["target_bytes"], rendered, target),
+        "diff": _diff(snapshot.target_bytes, rendered, target),
     }
 
 
@@ -547,7 +534,7 @@ def _prepare_agents_update(target: Path, metadata_path: Path, lock_path: Path) -
 
 def _verify_agents_publication(
     target: Path, metadata_path: Path, rendered: bytes, backup_path: Path | None
-) -> dict:
+) -> _Snapshot:
     """回读目标和受管指纹；发布后的任何不确定状态都必须显式失败。"""
     try:
         published = _snapshot(target, metadata_path)
@@ -556,11 +543,7 @@ def _verify_agents_publication(
         raise GlobalAgentsError(
             f"发布后无法核验全局 AGENTS 与元数据；状态不确定，需人工核对{backup_note}"
         ) from None
-    if (
-        published["target_bytes"] != rendered
-        or published["status"] != "managed"
-        or published["metadata_value"]["rendered_sha256"] != _digest(rendered)
-    ):
+    if not published.matches_managed(rendered):
         backup_note = f"; 已保留备份 {backup_path.name}" if backup_path else ""
         raise GlobalAgentsError(
             f"发布后目标或元数据发生变化；状态不确定，需人工核对{backup_note}"
@@ -569,24 +552,28 @@ def _verify_agents_publication(
 
 
 def _publish_agents_update(
-    target: Path, metadata_path: Path, current: dict, rendered: bytes
-) -> tuple[dict, Path | None]:
+    target: Path, metadata_path: Path, current: _Snapshot, rendered: bytes
+) -> tuple[_Snapshot, Path | None]:
     """先备份，再复核并发布目标及元数据，保留并发修改时的备份。"""
     parent = target.parent
     backup_path = None
-    if current["target_exists"] and current["target_bytes"] != rendered:
-        backup_path = _backup(parent, current["target_bytes"])
+    if current.target_bytes is not None and current.target_bytes != rendered:
+        backup_path = _backup(parent, current.target_bytes)
 
     # 备份后再次核对基线；遇到并发修改时保留备份，供人工审阅。
     final = _snapshot(target, metadata_path)
-    if _state_identity(final) != _state_identity(current):
+    if final != current:
         backup_note = f"; 已保留备份 {backup_path.name}" if backup_path else ""
         raise GlobalAgentsError(f"目标在备份后发生变化，拒绝覆盖{backup_note}")
 
-    if current["target_bytes"] != rendered:
-        target_mode = current["target_mode"] if current["target_exists"] else 0o600
+    if current.target_bytes != rendered:
+        target_mode = current.target_mode if current.target_mode is not None else 0o600
         _publish_file(
-            parent, target, rendered, target_mode, replace=current["target_exists"]
+            parent,
+            target,
+            rendered,
+            target_mode,
+            replace=current.target_bytes is not None,
         )
 
     try:
@@ -595,7 +582,7 @@ def _publish_agents_update(
             metadata_path,
             _metadata_bytes(rendered),
             0o600,
-            replace=current["metadata_exists"],
+            replace=current.metadata_bytes is not None,
         )
     except GlobalAgentsError:
         backup_note = f"; 已保留备份 {backup_path.name}" if backup_path else ""
@@ -613,6 +600,15 @@ def _require_agents_update_flag(required_flag: str | None) -> None:
         raise GlobalAgentsError(
             "受管目标已被本地修改；显式使用 --replace-local 后才可更新"
         )
+
+
+def _unchanged(result: dict) -> dict:
+    return {
+        **result,
+        "status": "unchanged",
+        "plan_action": "unchanged",
+        "changed": False,
+    }
 
 
 def manage_global_agents(
@@ -648,12 +644,7 @@ def manage_global_agents(
         )
     _require_agents_update_flag(required_flag)
     if plan_action == "unchanged":
-        return {
-            **result,
-            "status": "unchanged",
-            "plan_action": plan_action,
-            "changed": False,
-        }
+        return _unchanged(result)
 
     _prepare_agents_update(target, metadata_path, lock_path)
 
@@ -661,32 +652,14 @@ def manage_global_agents(
         current = _snapshot(target, metadata_path)
         # A cooperating updater may have completed the exact requested update
         # while this process waited. Treat that as an idempotent success.
-        if (
-            current["target_bytes"] == rendered
-            and current["status"] == "managed"
-            and _digest(rendered) == current["metadata_value"]["rendered_sha256"]
-        ):
-            return {
-                **_result_base(source_name, template, rendered, target, current),
-                "status": "unchanged",
-                "plan_action": "unchanged",
-                "changed": False,
-            }
-        if _state_identity(current) != _state_identity(snapshot):
+        if current.matches_managed(rendered):
+            return _unchanged(
+                _result_base(source_name, template, rendered, target, current)
+            )
+        if current != snapshot:
             raise GlobalAgentsError(
                 "目标或元数据在预检后发生变化；未执行更新，请重新查看"
             )
-        plan_action, required_flag = _classify(
-            current, rendered, adopt=adopt, replace_local=replace_local
-        )
-        _require_agents_update_flag(required_flag)
-        if plan_action == "unchanged":
-            return {
-                **_result_base(source_name, template, rendered, target, current),
-                "status": "unchanged",
-                "plan_action": "unchanged",
-                "changed": False,
-            }
 
         published, backup_path = _publish_agents_update(
             target, metadata_path, current, rendered
@@ -710,6 +683,8 @@ def _parser() -> argparse.ArgumentParser:
     update = commands.add_parser(
         "update", aliases=["install"], help="创建或更新全局 AGENTS.md"
     )
+    show.set_defaults(dry_run=False, adopt=False, replace_local=False)
+    update.set_defaults(action="update")
     for command in (show, update):
         command.add_argument("--source", help="使用指定的 Markdown 文件替代默认模板")
     update.add_argument(
@@ -726,11 +701,11 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         result = manage_global_agents(
-            "update" if args.action == "install" else args.action,
+            args.action,
             args.source,
-            dry_run=getattr(args, "dry_run", False),
-            adopt=getattr(args, "adopt", False),
-            replace_local=getattr(args, "replace_local", False),
+            dry_run=args.dry_run,
+            adopt=args.adopt,
+            replace_local=args.replace_local,
         )
     except GlobalAgentsError as error:
         print(

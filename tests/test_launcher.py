@@ -1,6 +1,8 @@
 """Exercise the checkout launcher and the standalone Python script."""
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,3 +57,57 @@ class LauncherTests(unittest.TestCase):
                 json.loads(run(*launcher, "--agents-show"))["status"], "up_to_date"
             )
             self.assertFalse(json.loads(run(*script, "update"))["changed"])
+
+    def test_bash_entry_points_preserve_arguments_and_exit_status(self):
+        with tempfile.TemporaryDirectory(prefix="manager test ") as temporary:
+            root = Path(temporary)
+            python = root / "python3"
+            python.write_text(
+                '#!/bin/sh\nprintf "%s\\0" "$@"\nexit 27\n', encoding="utf-8"
+            )
+            python.chmod(0o755)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "CDPATH": str(root)}
+            # 目录末尾换行不能被命令替换剥掉，也不能误用同名相邻目录。
+            checkout = root / "checkout with spaces\n"
+            checkout.mkdir()
+            for script in (CLI, CLI + "_compatible"):
+                shutil.copy2(ROOT / script, checkout / script)
+            aliases = [
+                ([], ["--help"]),
+                (["--agents-update"], ["update"]),
+                (["--agents-show"], ["show"]),
+                (["--agents-install"], ["install"]),
+                (["--agents-show-extra"], ["--agents-show-extra"]),
+                (["--agents-*"], ["--agents-*"]),
+                (["--agents-unknown"], ["--agents-unknown"]),
+            ]
+            for shell, suffix in (
+                (os.getenv("BASH_MODERN", "bash"), ""),
+                (os.getenv("BASH32", "/bin/bash"), "_compatible"),
+                (os.getenv("BASH32", "/bin/bash"), ""),
+            ):
+                for raw, expected in aliases:
+                    with self.subTest(shell=shell, suffix=suffix, raw=raw):
+                        options = ["--source", "a b/*\nc", ""] if raw else []
+                        result = subprocess.run(
+                            [shell, checkout / (CLI + suffix), *raw, *options],
+                            check=False,
+                            cwd=root,
+                            env=env,
+                            capture_output=True,
+                            timeout=10,
+                        )
+                        self.assertEqual(result.returncode, 27, result.stderr)
+                        self.assertEqual(result.stderr, b"")
+                        self.assertEqual(
+                            result.stdout.decode().split("\0"),
+                            [
+                                "-I",
+                                "-B",
+                                "-S",
+                                str(checkout / "global_instructions_manager.py"),
+                                *expected,
+                                *options,
+                                "",
+                            ],
+                        )
