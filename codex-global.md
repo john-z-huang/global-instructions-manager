@@ -244,7 +244,10 @@ BASH
 
 下例在本机用 Bash 5.x 替代上面的直接启动方式。先核实外发授权和输入文件。首参数选 `issue` 或 `pr`，第二个是事实文件。每轮读完摘要后用 `write_stdin` 发送一行，路径含空格也不加引号。起草和修订会联网，先确认增量文件可外发。
 
+- 首轮启动前确认已在进程环境中配置 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL`。不要把凭据写进事实文件、命令参数或日志。
+- Issue 写明复现步骤、实际与预期行为。PR 写明关联 Issue、变更范围、已验证和未验证的内容。此例只发送文本，不会自动读取 Git。若回执要求比较范围，在本地核对 base、head、合并基点、提交清单和完整补丁，审阅并确认可外发后用 `facts 范围.txt` 补入。无法外发时停止，不用反馈代替证据。
 - `facts 补证.txt` 只追加新事实，`feedback 意见.txt` 只传修改要求。每次先审阅文件，不重传旧稿。短稿缺事实时用 `facts`。
+- `missing_facts` 表示还要补证，版本 0 也可能是有效草稿。用最新回执的版本继续。只有 `adoptable=true` 才审阅候选，核对 `review_notes` 和引用的事实。
 - `get` 回读。版本冲突或结果不明时先回读核实，禁止盲重发。进程退出或过期后旧 ID 失效。
 - 在输出的私有目录审阅 `reply.json` 中的候选和提示。核对事实、审阅提示及 PR 的 Issue 关联后发 `save`，放弃用 `quit`。定稿只提取一次，核实后将 `title.txt` 和 `body.md` 的绝对路径作为 `title_file`、`body_file` 复用。发布须另有明确授权。用完清理任务副本。
 
@@ -253,6 +256,9 @@ BASH
 # 长文本走协程管道，终端只传短指令
 set -euo pipefail
 umask 077
+# 先检查启动参数和配置，不打印凭据
+[[ $# == 2 && ( $1 == issue || $1 == pr ) && -f $2 && -r $2 && -s $2 ]] || exit 2
+: "${OPENAI_API_KEY:?缺少 API Key}" "${OPENAI_BASE_URL:?缺少服务地址}"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/draft.XXXXXXXX")
 printf '审阅目录 %s\n' "$dir"
 coproc dev-toolkits-cli session
@@ -283,7 +289,11 @@ send_round() {
   printf '%s\n' "$reply" > "$dir/reply.json"
   jq -c '
     # 只回显本轮决策所需字段
-    {revision,status,error_code,missing_facts,adoptable:(.result // .).adoptable}
+    (.result // .) as $draft |
+    {revision, status, error_code:(.error_code // $draft.error_code),
+     missing_facts:(.missing_facts // $draft.missing_facts // []),
+     adoptable:($draft.adoptable == true)} |
+    with_entries(select(.value != null and .value != []))
   ' <<< "$reply"
   state=$(jq -ec --argjson old "$state" '
     # 不自行递增版本
