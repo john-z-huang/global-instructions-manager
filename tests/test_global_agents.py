@@ -48,6 +48,15 @@ class GlobalAgentsTests(unittest.TestCase):
     def _rendered(self):
         return self.template.replace("{{HOME}}", str(self.home)).encode("utf-8")
 
+    def test_show_reads_metadata_once_per_snapshot(self):
+        self._manage()
+        module = self.global_agents
+        with patch.object(module, "_read_regular", wraps=module._read_regular) as read:
+            self.assertEqual(self._manage("show")["status"], "up_to_date")
+        self.assertEqual(
+            [call.args[0] for call in read.call_args_list].count(self.metadata), 1
+        )
+
     def test_dry_run_has_diff_and_creates_no_paths_or_lock(self):
         result = self._manage(dry_run=True)
         self.assertEqual(result["status"], "preview")
@@ -191,6 +200,15 @@ class GlobalAgentsTests(unittest.TestCase):
         with self.assertRaisesRegex(self.global_agents.GlobalAgentsError, "元数据无效"):
             self._manage(replace_local=True)
         self.assertIn("candidate v1", self.target.read_text())
+
+    def test_backup_sync_failure_releases_descriptor_once(self):
+        with (
+            patch.object(os, "fsync", side_effect=OSError),
+            patch.object(os, "close", wraps=os.close) as close,
+            self.assertRaisesRegex(self.global_agents.GlobalAgentsError, "备份失败"),
+        ):
+            self.global_agents._backup(self.root, b"original")
+        close.assert_called_once()
 
     def test_backup_collision_and_backup_failure_leave_target_unchanged(self):
         self.target.parent.mkdir()
