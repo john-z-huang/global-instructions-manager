@@ -58,8 +58,8 @@
 | 完整参数对象 | `--json -` | `--stdin`，已有文件可用 `--file 路径` |
 
 - 单个文件直接重定向，命令输出优先用管道。多个来源用 jq 一次组装，文本文件用 `--rawfile`，短字符串用 `--arg`，JSON 文件用 `--slurpfile`（结果是数组）。标准输入只读一次。
-- 上游已返回 JSON 时，先核对成功标志，再投影下游需要的字段。例如用 `{message, expected_snapshot: .snapshot}` 复用已审阅的消息和快照。提取纯文本时用 `jq -j` 避免追加换行。不要用 `$(...)` 搬运正文，它会删除末尾换行。
-- 仅离线只读且无需中途判断时直接串接。跨调用复用、写入或联网前，按「用管道和中间文件传递大段参数」先保存并核实输入。不要为复用数据切换用户指定的入口。
+- 上游已返回 JSON 时，先核对成功标志，再投影下游需要的字段。提取纯文本时用 `jq -j` 避免追加换行。不要用 `$(...)` 搬运正文，它会删除末尾换行。
+- 仅离线只读且无需中途判断时直接串接。写入或联网前先在本地核实输入。同一进程可复用已验证的 JSON 变量，跨独立终端调用按「用管道和中间文件传递大段参数」保存。不要为复用数据切换用户指定的入口。
 
 ## 纯本地 CLI
 
@@ -82,37 +82,6 @@
 - 通过客户端调用已核实的服务。把参数对象送给 `mcp-client-cli call <服务> <工具名> --stdin`，不要直接向 stdio 服务进程写业务文本。`--stdin` 不带字段名，不包 `arguments` 或 JSON-RPC 外层，与 `--json`、`--file`、`--arg` 互斥。少量固定文本可单独用 `--arg 名称 值`。
 - 客户端成功后按工具 Schema 读取业务结果。复用时只提取所需字段，失败时保留错误码、原因和已发生的操作。不要把服务响应外层传给下一工具。
 
-**同一份输入只构造一次。** 实际生成命令时只保留所选入口，多个步骤共用的参数可存入数组，用 `"${call[@]}"` 展开。下面对照两种入口。在仓库根目录，`base.txt` 存放起点提交号，Git 提供终点。下例按首个参数选择一个入口，只读统计提交数。纯 CLI 用 `cli`，MCP 用 `mcp` 并在其后传入已核实的服务 ID 或路径。
-
-```bash
-/opt/homebrew/bin/bash -s -- cli <<'BASH'
-# 用数组保留参数边界，两个入口共用下方的取数和校验逻辑
-set -o pipefail
-tool=summarize_git_commit_range
-case "$1" in
-  cli) call=(dev-toolkits-cli call "$tool" --json -) ;;
-  mcp) call=(mcp-client-cli call "${2:?缺少服务}" "$tool" --stdin) ;;
-  *) exit 2 ;;
-esac
-# 只去掉提交号的行尾，普通正文不做此处理
-git rev-parse --verify HEAD |
-  jq -Rsec --arg repo "$PWD" --rawfile base base.txt '
-    # 将仓库路径、文件和上游输出组成一个参数对象
-    {repo_path:$repo, base:($base | rtrimstr("\n")), head:rtrimstr("\n")} |
-    select(.base != "" and .head != "")
-  ' |
-  "${call[@]}" |
-  jq -ec --arg entry "$1" '
-    # MCP 先检查客户端和工具状态，纯 CLI 已直接返回业务对象
-    if $entry == "cli" then .
-    elif .ok == true and .result.isError != true then .result.structuredContent
-    else error(.error.code // "MCP 调用失败") end |
-    if .ok == true and (.commits | type) == "array"
-    then {count:(.commits | length)}
-    else error(.error_code // "提交范围无效") end'
-BASH
-```
-
 ### 按需读取 Skill（SEP-2640）
 
 先在服务信息中核对协议版本 `2026-07-28`、`resources` 和 `extensions["io.modelcontextprotocol/skills"]`。以下方法均通过 `request <服务> <方法>` 调用。
@@ -130,6 +99,107 @@ MCP Server 和 CLI 两种入口都须遵守用户对外发的具体限制、宿�
 ## 代码测试规范
 
 覆盖关键函数、跨函数业务流程及受影响的错误路径。保留必要的输入校验和错误处理，避免无实际风险依据的防御逻辑和仅为提高覆盖率增加的测试。
+
+## Git 提交：一份草稿贯穿检查和提交
+
+- 已有完整消息时跳过起草。否则让 `generate_git_commit_message` 自行读取暂存差异，默认只传 `repo_path`。已核实路径时可加布尔值 `compact=true`，用路径数代替重复清单。它只精简回执，不缩减模型输入。不要再生成差异、模板、路径列表、提交正文或指纹。
+- 起草和消息检查可能联网，提交会写仓库。按 `hooks/git-commit.md` 核对入口、授权和每步状态。候选及 `review_notes` 只展示一次。保留 JSON 编码，避免用 `$(jq -r …)` 解码消息丢失末尾换行。检查回执只给出结论，提交仍取同一份已审阅的草稿。
+
+### 纯 CLI：复用审阅库的输出
+
+以下是整文件分批脚本的**主体片段**，不能单独执行。按 Hook 在可信本地脚本中启用 `set -euo pipefail`，加载 `git-repository-workflows/scripts/commit-review.sh` 并通过 `review_start`。各 `review_*` 函数在当前 Shell 顶层独立执行，不能放进管道、条件或子 Shell。授权由审阅库从终端读取。复用库中的校验，不重写 Git 和 jq 逻辑。
+
+```bash
+# 本批仓库参数只定义一次，路径数组直接取自已审阅清单
+repo_arg=(--arg "repo_path=$CR_REPO")
+staged=$(printf '%s\n' "$CR_PATHS" | dev-toolkits-cli call stage_repository_paths "${repo_arg[@]}" --stdin-json paths)
+review_staged "$staged"
+
+# 核实暂存内容和外发授权，再检查分支
+diff_check=$(dev-toolkits-cli call check_staged_changes "${repo_arg[@]}")
+review_diff "$diff_check"
+branch_check=$(dev-toolkits-cli call check_branch_names "${repo_arg[@]}")
+review_branch "$branch_check"
+
+# 审阅库检查草稿和快照，生成 CR_MESSAGE 和 CR_PAYLOAD
+draft=$(dev-toolkits-cli call generate_git_commit_message "${repo_arg[@]}" --json '{"compact":true}')
+review_draft "$draft"
+
+# 仅传 JSON 字符串，不传仓库路径，也不重新拼接标题和正文
+checked=$(printf '%s\n' "$CR_MESSAGE" | dev-toolkits-cli call check_commit_message --stdin-json message)
+review_message "$checked"
+
+# 确认通过且获准提交后，复用原消息和原快照
+result=$(printf '%s\n' "$CR_PAYLOAD" | dev-toolkits-cli call commit_repository_changes "${repo_arg[@]}" --json -)
+review_result "$result"
+```
+
+### MCP：从同一次起草回执提取两个对象
+
+以下片段须分步审阅，启用 `set -euo pipefail`。外层 `ok=true` 只说明 MCP 调用成功，例如空暂存区仍会返回业务错误 `no_staged_changes`。在同一 Bash 进程中复用已核实的服务 `server` 和仓库绝对路径 `repo`。跨终端调用时用任务私有文件保存 JSON，后续用 `<` 读取，不复制回对话。
+
+```bash
+# 路径、差异、分支检查和外发授权已通过，仅请求精简回执
+client=(mcp-client-cli call "$server")
+input=$(jq -nec --arg repo "$repo" '
+  # compact 是布尔值
+  {repo_path:$repo, compact:true}
+')
+draft=$(printf '%s\n' "$input" | "${client[@]}" generate_git_commit_message --stdin | jq -ec '
+  # 保留整份业务草稿用于审阅，拒绝不可采用的结果
+  if .ok == true and .result.isError != true then .result.structuredContent
+  else error(.error.code // "起草调用失败") end |
+  if .ok == true and .adoptable == true then .
+  else error(.error_code // "草稿不可采用，核实缺失事实") end')
+```
+
+核对 `staged_path_count`、消息和审阅提示，将 `snapshot` 的 `branch`、`head_oid`、`staged_sha256` 与已审阅状态比对。确认可外发后再检查消息。
+
+```bash
+# 只发送原消息，不重写正文，不把整个草稿交给检查工具
+input=$(jq -ec '
+  # 保留 JSON 编码和末尾换行
+  {message}
+' <<< "$draft")
+printf '%s\n' "$input" | "${client[@]}" check_commit_message --stdin | jq -e '
+  # 同时检查客户端、工具和最终业务结论
+  .ok == true and .result.isError != true and .result.structuredContent.passed == true'
+```
+
+检查通过后，另行核实提交授权、消息和快照均未改变，才可执行提交片段。
+
+```bash
+# 从原草稿取值，检查工具的回执不能替代快照
+input=$(jq -ec --arg repo "$repo" '
+  # 仅改字段名，保留完整快照
+  {repo_path:$repo, message, expected_snapshot:.snapshot}
+' <<< "$draft")
+result=$(printf '%s\n' "$input" | "${client[@]}" commit_repository_changes --stdin)
+```
+
+输入准备失败立即停止。消息变化须重检，快照变化须重审并重新起草。提交后核对业务层的 `committed`、`ok` 和实际仓库状态。`committed=true` 但 `ok=false` 表示已提交、回读不全，禁止直接重试。
+
+### 离线只读：直接串接两个工具
+
+在仓库根目录按分支查找唯一工作树，再检查其暂存区空白错误。只返回检查结论，不复制路径。此预检不代替提交时的批次审阅。
+
+```bash
+/opt/homebrew/bin/bash -s -- 'main' <<'BASH'
+# 取工作树清单，任一段失败都不采信结果
+set -o pipefail
+dev-toolkits-cli call list_repository_worktrees --arg "repo_path=$PWD" |
+  jq -ec --arg branch "$1" '
+    # 只传唯一匹配的绝对路径
+    if .ok != true then error(.error // "工作树查询失败") else .worktrees end |
+    map(select(.branch == $branch)) |
+    if length == 1 then {repo_path:.[0].path} else error("未唯一匹配分支") end
+  ' |
+  dev-toolkits-cli call check_staged_changes --json - |
+  jq -ec '
+    # 此工具的业务结论为 passed
+    if .passed == true then {passed} else error(.error // .diagnostics[0] // "暂存检查失败") end'
+BASH
+```
 
 ## 运行 Shell 命令的规范
 
