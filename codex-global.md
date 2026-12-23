@@ -47,11 +47,25 @@
 - 管理 Dev Toolkits 的本地 Skill 时，默认只操作 `local-mcp-tools`，用 `--name` 选单项或 `--all` 选全部。`--target` 指定单个 Skill 的完整目录，不生成父级导航。安装前用 `--dry-run` 核对范围。`replace_directory` 表示安装会直接覆盖默认位置的旧版单体目录及其中的本地改动，不留备份。
 - 本地安装与 MCP 服务端快照分别更新。缺少本地副本且允许使用 MCP 时，可通过 `dev-toolkits-mcp-server-cli` 查阅八个独立入口。入口 URI 为 `skill://<skill-name>/SKILL.md`，不含本地父目录名。
 
+## CLI 与 MCP 共用的传参规则
+
+**优先复用现有数据。** 按下游 Schema 从文件和上游输出取值，Agent 只写新增内容和转换逻辑。正文、差异、路径列表、快照和标识符在本地传递，不逐项抄回下一条命令。需要判断的内容仍须审阅。
+
+| 输入 | 纯本地 CLI（`dev-toolkits-cli call`） | MCP 客户端（`mcp-client-cli call`） |
+| --- | --- | --- |
+| 一个文本字段 | `--stdin 字段`，从管道或 `< "$file"` 读取 | 用 `jq --rawfile` 读文件或 `jq -Rs` 读管道，组装对象后送入 `--stdin` |
+| 一个 JSON 字段 | `--stdin-json 字段`，保留原类型 | 用 jq 提取或组装所需字段，保留数组、对象、布尔值和数字 |
+| 完整参数对象 | `--json -` | `--stdin`，已有文件可用 `--file 路径` |
+
+- 单个文件直接重定向，命令输出优先用管道。多个来源用 jq 一次组装，文本文件用 `--rawfile`，短字符串用 `--arg`，JSON 文件用 `--slurpfile`（结果是数组）。标准输入只读一次。
+- 上游已返回 JSON 时，先核对成功标志，再投影下游需要的字段。例如用 `{message, expected_snapshot: .snapshot}` 复用已审阅的消息和快照。提取纯文本时用 `jq -j` 避免追加换行。不要用 `$(...)` 搬运正文，它会删除末尾换行。
+- 仅离线只读且无需中途判断时直接串接。跨调用复用、写入或联网前，按「用管道和中间文件传递大段参数」先保存并核实输入。不要为复用数据切换用户指定的入口。
+
 ## 纯本地 CLI
 
 - `dev-toolkits-cli` 直接调用工具，无需服务登记或 MCP 握手。工具名未知时用 `list`，已知名称但缺参数定义时用 `schema <工具名>`，执行用 `call <工具名>`。只在明确需要桥接时使用 `call_updated_local_mcp`，该工具本身会尝试启动 MCP 进程。
-- 用可重复的 `--arg 字段=文本` 和 `--json 对象` 组合参数。标准输入只用一次。用 `--stdin 字段` 传 UTF-8 原文并保留换行，`--stdin-json 字段` 传一个 JSON 值，`--json -` 传整个参数对象。嵌套字段用点分隔，禁止重复赋值。
-- 给 `dev-toolkits-cli` 传管道数据前读 `local-cli-tools/hooks/local-cli.md`。JSON 和动态文本分别通过位置参数或标准输入传入，保留原始换行和引号。写入或联网前先核实完整上游结果，授权输入与业务管道分开。完整差异留在本地审阅，核实后只输出必要的标识、数量和异常原因。
+- 传管道数据前读 `local-cli-tools/hooks/local-cli.md`。可用重复的 `--arg 字段=文本` 或 `--json 对象` 补充固定参数，嵌套字段用点分隔，同一字段只赋值一次。授权输入与业务管道分开。
+- 例如提交消息已在文件中，完成内容审核和联网授权核对后，用 `dev-toolkits-cli call check_commit_message --stdin message < "$file"` 原样送检。该检查可能联网，须核对最终 `passed`。
 - 退出码 0 时直接读标准输出的 JSON 业务对象并核对 `ok`、`passed`、`status` 等实际结果。退出码 2 表示参数或输入错误，1 表示执行或输出错误，检查标准错误中的错误码。多轮草稿用同一 `session` 进程，逐行收发，读取上一轮结果再决定下一步。进程退出后草稿失效。
 
 ## 使用 MCP Server 的规范
@@ -65,34 +79,37 @@
 
 ### 用 Shell 管道构造 MCP 工具参数
 
-- 通过 MCP Client CLI 调用工具时，复用已核实的输入 Schema。参数来自文件、目录清单、差异、日志或前一次调用结果时，按「用管道和中间文件传递大段参数」在本地提取所需字段，用 Shell 管道送入 `mcp-client-cli call <服务> <工具名> --stdin`。不要让 Agent 把大段数据读进对话再抄回命令。
-- `--stdin` 不带字段名，只接收一个 UTF-8 JSON 参数对象，不包 `arguments` 或 JSON-RPC 外层。它与 `--json`、`--file`、`--arg` 互斥。少量固定字符串可单独用 `--arg 名称 值`。长文本用 `jq --rawfile` 读文件或 `jq -Rs` 读管道，保留引号和末尾换行。数组、对象、数字和布尔值保留原类型。
-- 只读且无需中途判断时可直接串接。需要审阅、编辑或复用时，先把参数对象保存到任务专用文件。下游会写入或联网时，先完成上游处理，单独核实退出状态、业务结果、参数范围和授权，再用 `--stdin` 配合输入重定向或用 `--file` 传入已核实的文件。仅启用 `pipefail` 无法阻止下游提前执行。
-- 核对各段退出状态、客户端的 `ok`、`result.isError` 和工具的业务结果。复用响应时只提取下一步所需字段，正常时只回显必要的标识、数量或摘要，失败时保留错误码、原因和已发生的操作。不要重复输出完整请求和响应。
+- 通过客户端调用已核实的服务。把参数对象送给 `mcp-client-cli call <服务> <工具名> --stdin`，不要直接向 stdio 服务进程写业务文本。`--stdin` 不带字段名，不包 `arguments` 或 JSON-RPC 外层，与 `--json`、`--file`、`--arg` 互斥。少量固定文本可单独用 `--arg 名称 值`。
+- 客户端成功后按工具 Schema 读取业务结果。复用时只提取所需字段，失败时保留错误码、原因和已发生的操作。不要把服务响应外层传给下一工具。
 
-只读示例用已核实的服务路径或 ID 提交模板和问题，只显示模板字符数。
+**同一份输入只构造一次。** 实际生成命令时只保留所选入口，多个步骤共用的参数可存入数组，用 `"${call[@]}"` 展开。下面对照两种入口。在仓库根目录，`base.txt` 存放起点提交号，Git 提供终点。下例按首个参数选择一个入口，只读统计提交数。纯 CLI 用 `cli`，MCP 用 `mcp` 并在其后传入已核实的服务 ID 或路径。
 
 ```bash
-/opt/homebrew/bin/bash -s -- "$HOME/.local/bin/dev-toolkits-mcp-server-cli" 'template.txt' <<'BASH'
-# 调用前拒绝空白模板
-server=${1:?缺少服务地址}
-template=${2:?缺少模板路径}
-if ! grep -q '[^[:space:]]' < "$template"
-then
-  printf '%s\n' '请提供可读的非空模板' >&2
-  exit 2
-fi
-# 只读调用，任一段失败都返回非零状态
+/opt/homebrew/bin/bash -s -- cli <<'BASH'
+# 用数组保留参数边界，两个入口共用下方的取数和校验逻辑
 set -o pipefail
-jq -nce --rawfile text "$template" '
-  # 保留模板末尾换行，问题使用数组
-  {custom_template:$text, custom_questions:["哪些结果已核实？"]}
-' | mcp-client-cli call "$server" get_codex_session_summary_guidance --stdin | jq -ec '
-  # 检查客户端、工具和业务结果，只输出模板字符数
-  .result.structuredContent as $out |
-  if .ok == true and .result.isError != true and $out.ok == true
-  then {characters:($out.template | length)}
-  else error(.error.code // $out.error_code // "模板校验失败") end'
+tool=summarize_git_commit_range
+case "$1" in
+  cli) call=(dev-toolkits-cli call "$tool" --json -) ;;
+  mcp) call=(mcp-client-cli call "${2:?缺少服务}" "$tool" --stdin) ;;
+  *) exit 2 ;;
+esac
+# 只去掉提交号的行尾，普通正文不做此处理
+git rev-parse --verify HEAD |
+  jq -Rsec --arg repo "$PWD" --rawfile base base.txt '
+    # 将仓库路径、文件和上游输出组成一个参数对象
+    {repo_path:$repo, base:($base | rtrimstr("\n")), head:rtrimstr("\n")} |
+    select(.base != "" and .head != "")
+  ' |
+  "${call[@]}" |
+  jq -ec --arg entry "$1" '
+    # MCP 先检查客户端和工具状态，纯 CLI 已直接返回业务对象
+    if $entry == "cli" then .
+    elif .ok == true and .result.isError != true then .result.structuredContent
+    else error(.error.code // "MCP 调用失败") end |
+    if .ok == true and (.commits | type) == "array"
+    then {count:(.commits | length)}
+    else error(.error_code // "提交范围无效") end'
 BASH
 ```
 
@@ -144,27 +161,10 @@ BASH
 
 ### 用管道和中间文件传递大段参数
 
-- 优先在本地从文件、Git 差异、日志或命令输出提取参数。先核对字段和类型，避免把大段数据读进对话再抄回命令。
-- 只读且无需中途判断时用管道。管道只传标准输入。需编辑、审阅或复用时，按下游格式生成任务专用副本，保留有意义的空格、引号和换行。
-- 下游会写入或联网时，先单独完成上游处理，检查各段状态、数据完整性、范围和授权。失败或结果不明时停止。`pipefail` 不能阻止下游提前执行。
-- 核实后用文件参数或 `<` 传入数据。只回显必要的数量、摘要和异常，用后清理本次创建且无需保留的临时文件。
-
-需要分段诊断时，紧接管道一次保存 `$?` 和 `PIPESTATUS`，避免后续命令覆盖。下例不启用 `set -e`，以便失败时仍能报告状态。仅在整体成功时采信计数。
-
-```bash
-/opt/homebrew/bin/bash -s -- 'selected.json' <<'BASH'
-# 统计有路径的记录，保留管道中任一环节的失败
-set -o pipefail
-jq -c '
-  # 每条记录输出一行 JSON，路径中的换行会被转义
-  .[].path | select(. != null)
-' < "${1:?缺少记录文件路径}" | wc -l
-# Bash 5.0 起用 EPOCHREALTIME 给诊断加时间戳，标准输出只留计数
-status=("$?" "${PIPESTATUS[@]}")
-printf '[%s] 整体=%s 筛选=%s 计数=%s\n' "$EPOCHREALTIME" "${status[@]}" >&2
-exit "${status[0]}"
-BASH
-```
+- 离线只读管道启用 `set -o pipefail`。需要分段诊断时，在管道后立即用 `status=("$?" "${PIPESTATUS[@]}")` 同时保存整体和各段状态。失败时不采信下游输出。需要时间戳时用 Bash 5.0 的 `$EPOCHREALTIME`，诊断写到标准错误。
+- 需要审阅、编辑或跨命令复用时，把结果保存到任务专用文件。还要同时统计时可用 `tee "$result"` 保存数据并交给只读下游。先核对各段状态、业务结果和内容完整性。不要用进程替换隐藏上游失败。
+- 下游会写入或联网时，分开执行。先核实范围、授权和文件内容，确认来源未变化，再用 `<` 或文件参数送入同一份已核实的数据。失败或结果不明时停止。`pipefail` 不能阻止下游提前执行。
+- 仅回显所需标识、数量和异常。不要重复输出完整请求和响应。用后清理本次创建且无需保留的临时文件。
 
 ### 按任务选择写法
 
@@ -174,12 +174,14 @@ BASH
 - **等待任一后台任务**可用 Bash 4.3 的 `wait -n`。需要识别任务时，5.1 起用 `wait -n -p finished_pid`，保存退出状态并确认取得 PID 后再关联任务。
 - **读取小型文本清单**用 Bash 4.0 的 `mapfile -t paths < "$file"`。路径可含换行时用 4.4 的 NUL 分隔方式。项目脚本用 `while IFS= read -r` 循环，NUL 分隔时加 `-d ''`。
 
-下例用 Bash 4.2 的负下标读取末项，用 5.2 的 `%.80Q` 先截取前 80 字节再引用，仅用于预览。
+要在同一 Bash 进程多次使用暂存路径时，用 Bash 4.2 的 `lastpipe` 让末段 `mapfile` 填充当前 Shell 的数组（非交互且关闭作业控制）。只转发一次时直接用管道。下例用负下标读取末项，Bash 5.2 的 `%.80Q` 只限制预览长度。
 
 ```bash
-/opt/homebrew/bin/bash -s -- 'paths.nul' <<'BASH'
-# 保留文件名中的空格和换行
-if ! mapfile -d '' -t paths < "$1"
+/opt/homebrew/bin/bash -s -- <<'BASH'
+# 只读取暂存路径，保留空格和换行，Git 失败时丢弃部分结果
+set -o pipefail
+shopt -s lastpipe
+if ! git diff --cached --name-only -z | mapfile -d '' -t paths
 then
   exit 1
 fi
