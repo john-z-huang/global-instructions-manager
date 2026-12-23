@@ -1,10 +1,26 @@
-#!/bin/bash
-# Always use the checkout beside this launcher, even from another directory.
-root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || exit 1
-case "${1:-}" in
-    --agents-install) shift; set -- install "$@" ;;
-    --agents-update) shift; set -- update "$@" ;;
-    --agents-show) shift; set -- show "$@" ;;
+#!/usr/bin/env bash
+# 现代版最低 Bash 4.4（inherit_errexit）。
+# 从脚本位置定位仓库，避免 CDPATH 影响目录或输出。
+set -eu
+location=$(dirname -- "${BASH_SOURCE[0]}")
+# 仅在业务开始前选版，保留实际解释器、参数边界和退出状态。
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+    exec "$BASH" "$location/global-instructions-manager_compatible" "$@"
+fi
+# 目录切换失败时，命令替换必须立即停止，不得使用调用者的目录。
+shopt -s inherit_errexit
+root=$(
+    CDPATH= cd -P -- "$location"
+    pwd -P
+)
+
+# 只转换已公开的旧参数，未知命令仍由 Python 校验。
+case ${1:-} in
+    --agents-install|--agents-update|--agents-show)
+        set -- "${1#--agents-}" "${@:2}"
+        ;;
     "") set -- --help ;;
 esac
+
+# 忽略用户环境、字节码缓存和 site 初始化，始终运行同目录的实现。
 exec python3 -I -B -S "$root/global_instructions_manager.py" "$@"
