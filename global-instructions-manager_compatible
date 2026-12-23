@@ -4,10 +4,13 @@ if (( BASH_VERSINFO[0] < 3 || (BASH_VERSINFO[0] == 3 && BASH_VERSINFO[1] < 2) ))
     printf '%s\n' '需要 Bash 3.2 或更新版本。' >&2
     exit 2
 fi
-# 从脚本位置定位仓库，避免 CDPATH 影响目录或输出。
 set -eu
-location=$(dirname -- "${BASH_SOURCE[0]}")
-root=$(CDPATH= cd -P -- "$location" && pwd -P)
+
+# 直接拆分脚本路径，避免 dirname 的命令替换吞掉目录名末尾的换行。
+entry=${BASH_SOURCE[0]}
+[[ $entry == */* ]] || entry=./$entry
+location=${entry%/*}/
+root=$(CDPATH= cd -P -- "$location" && printf '%s/' "$PWD")
 
 # 只转换已公开的旧参数，未知命令仍由 Python 校验。
 case ${1:-} in
@@ -20,4 +23,4 @@ case ${1:-} in
 esac
 
 # 忽略用户环境、字节码缓存和 site 初始化，始终运行同目录的实现。
-exec python3 -I -B -S "$root/global_instructions_manager.py" "$@"
+exec python3 -I -B -S "${root}global_instructions_manager.py" "$@"

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -66,11 +67,18 @@ class LauncherTests(unittest.TestCase):
             )
             python.chmod(0o755)
             env = {"PATH": f"{root}:/usr/bin:/bin", "CDPATH": str(root)}
+            # 目录末尾换行不能被命令替换剥掉，也不能误用同名相邻目录。
+            checkout = root / "checkout with spaces\n"
+            checkout.mkdir()
+            for script in (CLI, CLI + "_compatible"):
+                shutil.copy2(ROOT / script, checkout / script)
             aliases = [
                 ([], ["--help"]),
                 (["--agents-update"], ["update"]),
                 (["--agents-show"], ["show"]),
                 (["--agents-install"], ["install"]),
+                (["--agents-show-extra"], ["--agents-show-extra"]),
+                (["--agents-*"], ["--agents-*"]),
                 (["--agents-unknown"], ["--agents-unknown"]),
             ]
             for shell, suffix in (
@@ -82,7 +90,7 @@ class LauncherTests(unittest.TestCase):
                     with self.subTest(shell=shell, suffix=suffix, raw=raw):
                         options = ["--source", "a b/*\nc", ""] if raw else []
                         result = subprocess.run(
-                            [shell, ROOT / (CLI + suffix), *raw, *options],
+                            [shell, checkout / (CLI + suffix), *raw, *options],
                             check=False,
                             cwd=root,
                             env=env,
@@ -97,7 +105,7 @@ class LauncherTests(unittest.TestCase):
                                 "-I",
                                 "-B",
                                 "-S",
-                                str(ROOT / "global_instructions_manager.py"),
+                                str(checkout / "global_instructions_manager.py"),
                                 *expected,
                                 *options,
                                 "",
