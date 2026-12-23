@@ -14,7 +14,7 @@
 
 ## 审计可见性
 
-- **本机第一条命令就按「Bash 命令写法」执行，包括读取 Skill。** 终端工具提供 `shell` 参数时，每次显式设为 `/bin/bash`。命令正文用带引号的 here-document 交给系统 Bash，避免用 `bash -c` 再包一层引号。
+- **本机第一条命令就按「Bash 命令写法」执行，包括读取 Skill。** 终端工具提供 `shell` 参数时，每次显式设为 `/opt/homebrew/bin/bash`。命令正文用带引号的 here-document 交给 Homebrew Bash，避免用 `bash -c` 再包一层引号。
 - 从第一条终端命令起，执行或展示前先在用户可见的对话中简述目的、顺序及依据、检查或修改范围、预期影响和成功标准。包括只读查询、环境探测、读取 Skill 和仅供用户运行的命令。无论是否加载 Skill，工具标题、审批提示或事后总结都不能替代事前说明。省略凭据和敏感参数，遵守授权、审批和沙箱限制。
 - 按目的分段。同一目标的相关命令可共用覆盖全部步骤的说明，同类操作注明范围和例外。目标、方案、范围或预期副作用变化时，先补充说明。独立操作优先拆开，不同仓库或验证目标必须分别调用，不用循环或串联减少调用次数。
 - 必须共用 Bash 进程时，每个逻辑步骤单独一行，不用分号或逻辑运算符挤在同一行。后续操作依赖中间判断时拆开调用，先核对并说明发现和下一步依据。前置失败则停止依赖步骤，说明为何仍能继续独立检查。
@@ -73,7 +73,7 @@
 下面的只读示例将 `template.txt` 和一个问题组成参数对象，只返回模板字符数。第一个参数使用已核实的本机 Dev Toolkits MCP 服务端路径，也可换成已核实的服务 ID。
 
 ```bash
-/bin/bash -s -- "$HOME/.local/bin/dev-toolkits-mcp-server-cli" 'template.txt' <<'BASH'
+/opt/homebrew/bin/bash -s -- "$HOME/.local/bin/dev-toolkits-mcp-server-cli" 'template.txt' <<'BASH'
 # 此工具要求非空模板，先在本地拒绝无效输入
 if ! grep -q '[^[:space:]]' "$2"
 then
@@ -114,14 +114,14 @@ MCP Server 和 CLI 两种入口都须遵守用户对外发的具体限制、宿�
 
 ## 运行 Shell 命令的规范
 
-本机 macOS 的每条 Shell 命令从首次调用起都须显式使用绝对路径的 Bash，涵盖辅助读取和提供给用户直接运行的命令。Zsh 仅可作启动器。用户指定其他 Shell，或正文在容器或远端执行时，按目标环境选择解释器。
+本机 macOS 的每条 Shell 命令从首次调用起都须显式使用 Homebrew 安装的 `/opt/homebrew/bin/bash`（本机已确认版本为 5.3.20），涵盖辅助读取和提供给用户直接运行的命令。Zsh 仅可作启动器。用户指定其他 Shell，或正文在容器或远端执行时，按目标环境选择解释器。
 
 ### Bash 命令写法
 
-新写的本机内联命令统一用下方格式。终端工具的 `cmd` 直接接收从 `/bin/bash` 到末行 `BASH` 的整段文本。即使只读一行，或正文含有 `grep`、`sed`、`jq`、JSON 和引号，也不要再套 `-c`、`eval` 或一对外层引号。
+新写的本机内联命令统一用下方格式。终端工具的 `cmd` 直接接收从 `/opt/homebrew/bin/bash` 到末行 `BASH` 的整段文本。即使只读一行，或正文含有 `grep`、`sed`、`jq`、JSON 和引号，也不要再套 `-c`、`eval` 或一对外层引号。
 
 ```bash
-/bin/bash -s -- 'AGENTS.md' <<'BASH'
+/opt/homebrew/bin/bash -s -- 'AGENTS.md' <<'BASH'
 # 用一个正则匹配一级或二级标题，竖线只属于模式
 grep -nE '^(# |## )' "$1"
 BASH
@@ -129,7 +129,7 @@ BASH
 
 - `<<'BASH'` 阻止外层 Shell 展开正文。正文内部照常写单引号、双引号和变量，结束标记 `BASH` 顶格独占一行。外层单引号内再写单引号会提前结束字符串，可能把正则中的 `|` 变成管道。
 - `-s --` 后的第一个参数就是 `"$1"`，不要加 `_`。只有维护旧的 `bash -c` 写法时才需要为 `$0` 留位。动态数据逐项引用，不能拼成代码。
-- here-document 已占用 Bash 的标准输入。业务命令另从文件、正文中的管道或独立的 here-document 读取数据。要直接接收外部管道时，将正文保存为脚本，用 `/bin/bash` 运行脚本文件。
+- here-document 已占用 Bash 的标准输入。业务命令另从文件、正文中的管道或独立的 here-document 读取数据。要直接接收外部管道时，可将一次性正文保存为临时脚本，用 `/opt/homebrew/bin/bash` 执行。
 
 ### 生成 Shell 命令的可读性和可审计性的规范
 
@@ -150,7 +150,7 @@ BASH
 需要报告各段退出码时，在管道下一行用一次数组赋值同时保存 `$?` 和 `PIPESTATUS`。分两次赋值会覆盖尚未读取的状态。下面从 `selected.json` 数组筛选并计数，只返回数量和状态。示例需在管道失败后继续取状态，因此不启用自动失败退出。
 
 ```bash
-/bin/bash -s -- 'selected.json' <<'BASH'
+/opt/homebrew/bin/bash -s -- 'selected.json' <<'BASH'
 # 统计有路径的记录，保留管道中任一环节的失败
 set -o pipefail
 jq -c '
@@ -164,10 +164,13 @@ exit "${rc[0]}"
 BASH
 ```
 
-### 系统 Bash 兼容性
+### 按用途选择 Bash 语法
 
-- **重复执行、保存或分发**的命令和脚本须兼容 Bash 3.2，即使本次只运行一次验证。本机用系统 `/bin/bash` 实际运行验证对象。脚本用 Bash shebang 并通过 `/bin/bash script.sh` 验证。
-- **临时命令**使用系统 `/bin/bash`，写法须兼容 Bash 3.2。
+- **本机直接执行的命令**（包括反复粘贴运行的命令）使用 Homebrew Bash。按任务选用 Bash 4.x 至 5.3 的特性，让数据结构和处理步骤一目了然。用 `declare -A` 表达键值映射，用 `mapfile -t` 逐行读入数组，用 `${name,,}` 统一小写。不要静默回退到系统 Bash。
+- 并发任务可用 `wait -n -p finished_pid` 识别完成的进程并检查退出状态。需要在当前 Shell 中保留变量修改时，可用 Bash 5.3 的 `${ command; }` 捕获标准输出，或用 `${| command; }` 读取命令写入 `REPLY` 的值并保留末尾换行。需要隔离副作用时仍用 `$(command)`。
+- 用有业务含义的变量名区分输入、中间结果和输出。把重复或复杂的步骤提取为动词命名的函数，按需用 `local -n` 引用调用方数组。用数组组织命令参数并以 `"${args[@]}"` 传递。简单操作保持直接，避免为展示新语法堆叠展开式。
+- **保留在项目中或随项目分发的 Bash 脚本**须兼容 macOS 系统 Bash 3.2，即使本次只执行一次。从内联命令转成项目文件时，改写所有高版本用法，例如用 `while IFS= read -r` 循环替代 `mapfile`。脚本入口使用 `#!/bin/bash`，不得依赖 Homebrew Bash。
+- 在本机验证项目脚本时，由上述 Homebrew Bash 命令正文显式调用 `/bin/bash -n script.sh` 检查语法，再用 `/bin/bash script.sh` 在可控输入下核对输出与退出状态。仅做语法检查无法发现缺失的内置命令。
 
 ### 在终端运行 JavaScript 和 Python
 
@@ -183,7 +186,7 @@ BASH
 以下示例分别在 Bash 和内嵌源码中注释，假定已确认使用 `python3` 和 `node`。
 
 ```bash
-/bin/bash -s -- 'docs/my file.txt' <<'BASH'
+/opt/homebrew/bin/bash -s -- 'docs/my file.txt' <<'BASH'
 # 将路径作为单个参数传给 Python，保留空格
 python3 - "$@" <<'PY'
 # 只提取文件名，不访问文件系统
@@ -193,7 +196,7 @@ print(PurePath(sys.argv[1]).name)
 PY
 BASH
 
-/bin/bash -s -- 'docs/my file.txt' <<'BASH'
+/opt/homebrew/bin/bash -s -- 'docs/my file.txt' <<'BASH'
 # 将路径作为单个参数传给 Node.js，保留空格
 node - "$@" <<'JS'
 // 跳过解释器和标准输入标记，只提取文件名
