@@ -1,5 +1,7 @@
 # 全局指令
 
+先初始化全局指令，再接收业务任务。启动独立 Agent 时由宿主预载本指令。无法预载时，先单独要求「初始化仅限读取全局指令文件原文」，确认就绪后才提供工作目录和任务材料。不得合并读取指令与任务材料。
+
 ## 任务执行与验收
 
 - 按用户目标、限制和验收标准执行。仅要求分析或规划时不实施。长任务保留目标、修正、已验证结果及待办，恢复时只复核可能变化的事实。
@@ -31,7 +33,9 @@
 
 ### Skill 触发条件
 
-按任务匹配下表，在相应动作前加载所有命中项的 `SKILL.md`，再按需读 Hook 和参考文件。入口与业务条件叠加，管道不决定入口。任务、范围或状态变化时补查受影响项，复用有效内容。
+下表均属 [Dev Toolkits](https://github.com/john-z-huang/dev-toolkits)。直接读 `~/.agents/skills/dev-agent-toolkit/<skill-name>/SKILL.md`，不先探测其他目录或读取父级导航。
+
+入口与业务条件叠加，管道不决定入口。先加载命中项及必要 Hook，再执行对应动作，包括首次读取任务材料。复用有效内容，任务、范围或状态变化时仅补查受影响项。
 
 | 何时加载 | Skill |
 |---|---|
@@ -41,22 +45,21 @@
 | Git 分支、工作树、同步、冲突、暂存、提交及命令稿审阅 | `git-repository-workflows` |
 | GitHub 查询、Issue、PR、审查、推送、合并或清理，含连接器直连 | `github-issues-and-pull-requests` |
 | 自有项目 Issue 或 PR 交付前的最终验证、合并前复核 | `project-versioning` |
-| 直接使用 Dev Toolkits 本地 CLI | `local-cli-tools` |
-| MCP 调用、资源发现、服务管理或 Dev Toolkits 及 Skill 安装更新 | `local-mcp-tools` |
+| 直接使用 `dev-toolkits-cli`。仅用 `mcp-client-cli` 不触发 | `local-cli-tools` |
+| 本地 MCP 调用（含 `mcp-client-cli`）、资源发现、服务管理或 Dev Toolkits 及 Skill 安装更新。宿主连接器直连不触发 | `local-mcp-tools` |
 | 外发项目内容、输入审核、OpenAI 判断或生成请求 | `api-input-review-and-content-generation` |
-| 引用、整理历史会话或生成交接摘要 | `session-history` |
+| 读取、引用、整理历史会话或生成交接摘要 | `session-history` |
 
 ### Skill 安装、加载与验收
 
-- 自定义 Skill 默认创建或安装在 `~/.agents/skills/<skill-name>`。`~/.codex/skills` 留给 OpenAI 系统或官方 Skill 及兼容入口。
+- 其他自定义 Skill 默认创建或安装在 `~/.agents/skills/<skill-name>`。`~/.codex/skills` 留给 OpenAI 系统或官方 Skill 及兼容入口。
 - 所需 Skill 缺失、不可读或加载异常时暂停依赖步骤，不凭记忆补规则。交付时报告原因及路径或 URI，每会话一次。
-- [Dev Toolkits](https://github.com/john-z-huang/dev-toolkits) 默认安装到 `~/.agents/skills/dev-agent-toolkit/<skill-name>/`。父级 `SKILL.md` 仅作导航，直接读子项。
 - 首次读取入口及其依赖本身不递归触发加载。优先用宿主文件读取能力。必须用命令时仍遵守命令审计和解释器规则。本地缺失且允许 MCP 时可从已核实的服务读取，仍不可用再按缺失处理。
 
 Skill 入口、Hook、参考指令及相关全局触发规则的最终验收仅接受 **`gpt-6-luna`、`reasoning_effort=xhigh`**。
 
 1. 选覆盖改动的代表任务，预定结果、关键步骤与限制。
-2. 创建不继承编写者上下文的新子代理，让它自行发现并使用待验版本。只给实际需求和必要材料，不提示解法或中途纠偏。
+2. 创建不继承编写者上下文的新子代理，让它自行发现并使用待验版本。按文首规则完成初始化后，只给实际需求和必要材料，不提示解法或中途纠偏。
 3. 核对操作记录和产物，确认 Skill 选用正确、授权合规、结果完整准确可查。检查无效重试、重复读取和不必要的工具降级，不为省调用漏查或省略验证。
 4. 记录模型、推理强度、指令版本、任务、依据和结论。未实测或证据不足标“未验证”。指令含糊导致失败时修正后用原任务独立复验。
 
