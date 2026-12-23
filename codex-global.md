@@ -39,13 +39,13 @@
 
 ## Dev Toolkits
 
-- [Dev Toolkits](https://github.com/john-z-huang/dev-toolkits) 的八个子 Skill 默认安装在 `~/.agents/skills/dev-agent-toolkit/<skill-name>/`。父级 `SKILL.md` 仅提供简介和已安装子项的导航。按任务直接读取一个或多个子目录的 `SKILL.md`，无需先读父级。只查对应子目录中相关的 Hook 和参考文件，复用已加载且有效的内容。
+- [Dev Toolkits](https://github.com/john-z-huang/dev-toolkits) 的子 Skill 默认安装在 `~/.agents/skills/dev-agent-toolkit/<skill-name>/`。父级 `SKILL.md` 仅提供简介和已安装子项的导航。按任务直接读取一个或多个子目录的 `SKILL.md`，无需先读父级。只查对应子目录中相关的 Hook 和参考文件，复用已加载且有效的内容。
 - 发行包 `dev-toolkits-cli` 同时提供纯本地 CLI 和 MCP Server CLI，二者共用工具名、方法参数、业务结果和原有校验。遵守用户指定的入口。使用纯本地 CLI 时读 `local-cli-tools/SKILL.md`。通过 MCP 客户端调用、发现资源或管理服务时读 `local-mcp-tools/SKILL.md`。两种入口都支持 Shell 管道，按所选入口的规则传参。按需叠加业务 Skill。
 - 编写、审计或执行 Git 提交命令时读 `git-repository-workflows/SKILL.md` 和 `hooks/git-commit.md`。使用纯 CLI 时同时读 `local-cli-tools/hooks/local-cli.md`。只要命令稿时不得执行其中的操作。委派给不能读文件的代理时随任务提供适用指令原文与必要的仓库事实，不提供参考答案。
 - 分批时分别核对同仓库剩余改动、本批暂存范围和提交后的保留项。首次可能联网的调用前确认该入口的外发授权，包括分支检查。使用审阅时的分支、HEAD 和暂存指纹核对草稿及提交。回读不全时先确认提交是否发生，禁止直接重试。
 - 区分入口与工具行为。按工具说明核实联网、写入和外发授权，离线任务只用在当前参数下不联网的方法。两个入口的进程内状态互不共享。发生拒绝、检查失败、部分成功或结果不明时不得改用另一入口重试，先核实现场。
 - 管理 Dev Toolkits 的本地 Skill 时，默认只操作 `local-mcp-tools`，用 `--name` 选单项或 `--all` 选全部。`--target` 指定单个 Skill 的完整目录，不生成父级导航。安装前用 `--dry-run` 核对范围。`replace_directory` 表示安装会直接覆盖默认位置的旧版单体目录及其中的本地改动，不留备份。
-- 本地安装与 MCP 服务端快照分别更新。缺少本地副本且允许使用 MCP 时，可通过 `dev-toolkits-mcp-server-cli` 查阅八个独立入口。入口 URI 为 `skill://<skill-name>/SKILL.md`，不含本地父目录名。
+- 本地安装与 MCP 服务端快照分别更新。缺少本地副本且允许使用 MCP 时，可通过 `dev-toolkits-mcp-server-cli` 查阅各个独立入口。入口 URI 为 `skill://<skill-name>/SKILL.md`，不含本地父目录名。
 
 ## CLI 与 MCP 共用的传参规则
 
@@ -203,10 +203,17 @@ BASH
 
 ## 运行 Shell 命令的规范
 
+### 命令权限与副作用
+
+- 从首次查询起，核对目标主机、工作目录、命令、参数、辅助程序、输入来源与宿主权限。使用 `shell-commands-and-runtimes` 时按 `hooks/environment.md` 检查前提，失败时按 `hooks/recovery.md` 恢复，交付前按 `hooks/completion.md` 核对结果。具体执行规则以本文为准。
+- 只读查询也可能联网。Git 的 `fetch`、索引、引用和配置更新会写入本地。用 `stage_repository_paths` 暂存指定路径，用 `commit_repository_changes` 提交。`check_staged_changes` 接收仓库绝对根路径 `repo_path`，只检查暂存内容的空白问题，项目测试另行执行。
+- 仅工具缺少能力时才在授权范围内等效补足，保留原有检查。遇到拒绝、失败或结果不明时先核实现场。仓库要求与上层限制冲突时说明冲突，不自动修改全局配置。源码验证和已安装服务的重载分别核实。
+
 ### 选择解释器
 
 - **本机内联命令**。Agent 自用和交给用户粘贴的命令，包括首次读取和一次性 here-document，使用 Homebrew Bash 5.x（`/opt/homebrew/bin/bash`）。终端工具有 `shell` 参数时也设为该路径。Zsh 仅作启动器。用 `/opt/homebrew/bin/bash --version` 核对版本，使用依赖小版本的特性前确认支持。用户明确指定其他 Shell 时遵从用户要求。
 - **脚本文件**。由 Agent 在实际运行环境中探测 Bash 并选择下述版本。容器或远端任务在目标环境内探测，不能沿用宿主机的结果。
+- **已有脚本**。遵守项目约定和 shebang。Zsh 脚本核实本机 5.9 兼容性，不擅自升级或改写。容器和远端的通用命令优先用 `sh`，仅在确认目标解释器及版本后使用专属语法。需要 Bash 的文件按下节选版，不用 `sh` 强行执行。
 
 ### 生成和运行双版本 Bash 脚本
 
@@ -374,6 +381,19 @@ BASH
 - 下游会写入或联网时，分开执行。先核实范围、授权和文件内容，确认来源未变化，再用 `<` 或文件参数送入同一份已核实的数据。失败或结果不明时停止。`pipefail` 不能阻止下游提前执行。
 - 仅回显所需标识、数量和异常。不要重复输出完整请求和响应。用后清理本次创建且无需保留的临时文件。
 
+下例需要在失败后取值，不启用自动失败退出。下游写入或联网前，必须先独立核实上游完整成功。
+
+```bash
+/opt/homebrew/bin/bash -s -- 'a b' 'c|d' <<'BASH'
+# 按参数逐行输出并计数，不将数据拼成代码
+set -o pipefail
+printf '%s\n' "$@" | wc -l
+# 在任何其他命令前将整体和两段状态一次性保存
+rc=("$?" "${PIPESTATUS[@]}")
+printf '整体=%s 输出=%s 计数=%s\n' "${rc[0]}" "${rc[1]}" "${rc[2]}" >&2
+exit "${rc[0]}"
+BASH
+```
 ### 按任务选择写法
 
 优先让读者直接看出数据和操作。简单筛选用 `grep`，多项参数用 `"${args[@]}"`，按键查找用 `declare -A`。只在复用逻辑、隔离状态或为复杂步骤命名时提取函数。
@@ -432,7 +452,7 @@ BASH
 
 - Python 用 `python -` 或 `python -c`，从 `sys.argv[1:]` 读取参数。uv 的 `--` 放在 Python 命令前。
 - Node.js 用 `node -`，从 `process.argv[2]` 读取首个参数。用 `node -e` 时在参数前加 `--`，首个参数在 `process.argv[1]`。
-- 业务需另读标准输入时用脚本文件或带注释的 `-c`、`-e` 内联代码。长期使用时按项目约定交付并验证脚本，参见 `shell-commands-and-runtimes` 的 `references/shell-environment.md`。
+- 业务需另读标准输入时用脚本文件或带注释的 `-c`、`-e` 内联代码。长期使用时按项目约定交付并验证脚本，用目标解释器验证。
 
 ```bash
 /opt/homebrew/bin/bash -s -- 'docs/my file.txt' 'src/main.py' <<'BASH'
@@ -457,3 +477,173 @@ for (const path of process.argv.slice(2)) {
 JS
 BASH
 ```
+
+## Python 环境与执行
+
+### 选择环境
+
+1. 核对用户和项目指定的环境、解释器、`.python-version`、`requires-python`、PEP 723 元数据和依赖。冲突时报告具体要求，不提高最低版本或静默切换。禁止向全局解释器安装依赖。
+2. 从当前任务目录向上核实可发现的 `pyproject.toml`。单项目以实际项目根为准。uv 工作区查 `[tool.uv.workspace]` 的 `members` 和 `exclude`，独立项目和排除目录分别处理。Git 根目录不一定是项目根。
+3. 核实已激活环境、`UV_PROJECT_ENVIRONMENT`、`sys.prefix` 和 `sys.executable`。不要用 `--active`、`--isolated` 或 `--no-project` 绕过项目环境。`--managed-python` 不覆盖明确指定的解释器。
+
+### 使用项目环境
+
+- 在已核实的根目录复用兼容的 `.venv`。未指定其他管理方式时默认使用 uv，仅在环境缺失时创建。路径占用或版本不兼容时先停止，禁止自动清空或重建。
+- 工作区所有成员共用根环境，所选版本须兼容全部成员。在根目录用 `uv run --package <成员名>` 选择成员。按锁定策略用 `uv sync` 或 `uv run` 同步依赖。
+- 运行和测试使用项目解释器。需要路径时用 `.venv/bin/python`，Windows 用 `.venv\Scripts\python.exe`。明确要求独立运行的 PEP 723 脚本按元数据隔离。
+
+```bash
+/opt/homebrew/bin/bash -s -- <<'BASH'
+# 仅在已核实的项目根目录缺少虚拟环境时创建
+uv venv .venv
+BASH
+```
+
+### 无项目时执行
+
+没有适用项目且未指定其他管理方式时用 uv。默认选择托管的 CPython 3.14，版本文件或脚本约束优先。不要默认用 Conda、Homebrew 或全局解释器。uv 可能自动下载缺失版本，禁止下载时加 `--no-python-downloads`。
+
+```bash
+/opt/homebrew/bin/bash -s -- 'script.py' 'arg1' <<'BASH'
+# 独立脚本没有额外约束且兼容默认版本时使用
+uv run --no-project --managed-python --python 3.14 -- "$@"
+BASH
+```
+
+| 场景 | 调整 |
+|---|---|
+| PEP 723 脚本 | 由 uv 按元数据隔离，省略 `--no-project`。约束排除 3.14 时去掉默认版本参数。 |
+| 临时依赖 | 在 `--` 前重复 `--with` 或用 `--with-requirements`。复用脚本优先声明依赖。 |
+| 运行模块 | 将 `--` 后的脚本换为 `python -m <模块名>` 及参数。内联代码见[终端传参](#在终端运行-javascript-和-python)。 |
+
+`--no-project` 不保证排除已激活或父目录中的虚拟环境，仍须核实实际解释器。
+
+### 代码格式化与静态检查
+
+仅使用项目指定的格式化工具，禁止手工编辑或用补丁调整格式。按项目约定将 Ruff 和 ty 加入开发依赖并同步锁文件。记录运行目录、路径和检查范围。用 `ruff format` 格式化指定文件，避免改写无关源码。以下为 uv 项目 `dev` 组的只读检查，其他管理器在已确认的项目环境内运行同一组工具。
+
+```bash
+/opt/homebrew/bin/bash -s -- <<'BASH'
+# 从项目根依次检查格式、规则和类型
+set -e
+uv run --group dev -- ruff format --check
+uv run --group dev -- ruff check --no-fix
+uv run --group dev -- ty check
+BASH
+```
+
+按项目最低版本设置 `pyproject.toml`，沿用已有规则及排除范围。以下为 Python 3.11 示例。独立配置见 [Ruff](https://docs.astral.sh/ruff/configuration/) 和 [ty](https://docs.astral.sh/ty/configuration/)。
+
+```toml
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+include = ["*.py", "*.pyi", "*.pyw"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ty.environment]
+python-version = "3.11"
+```
+
+### Modal 代理依赖
+
+仅当本地环境需要通过代理访问 Modal 平台，且正在安装、添加、升级或修复该依赖时适用。
+
+1. 声明 `modal[api-proxy-support]`。已有普通 `modal` 声明时替换它，保留兼容版本约束，不重复声明。升级仍保留 extra。
+2. 依照目标包的管理器执行。在 uv 项目中用下例，升级时加 `--upgrade`。只有明确由 pip 管理的项目环境才用其安装方式。Shell 中保留包名引号。
+
+```bash
+/opt/homebrew/bin/bash -s -- <<'BASH'
+# 在确认的 uv 项目根添加包含代理支持的依赖
+uv add 'modal[api-proxy-support]'
+BASH
+```
+
+3. 核实声明和锁文件，使用实际环境导入 Modal。导入成功只证明包可加载。失败时核对安装命令、解释器与代理设置，不移除 extra 或擅改代理。
+
+## Node.js 格式化与静态检查
+
+### 确认项目
+
+1. 核对 `package.json`、workspace 成员、模块类型、Node.js 版本、包管理器和锁文件。沿用项目的运行目录、脚本和锁定策略。
+2. 使用项目 Prettier 处理格式，ESLint 检查规则，TypeScript 另跑类型检查。记录运行范围和命令，检查失败先核对版本与开发依赖。
+
+### 配置开发工具
+
+已有配置时只补缺项。以下为 npm 项目示例，先核实 [ESLint 运行时](https://eslint.org/docs/latest/use/getting-started#prerequisites)和 [typescript-eslint 兼容性](https://typescript-eslint.io/users/dependency-versions/)。ESLint 10 示例适用于 Node.js 20.19+（20.x）、22.13+（22.x）或 24+。
+
+```bash
+/opt/homebrew/bin/bash -s -- <<'BASH'
+# 在已获准配置的 npm 项目中添加开发依赖并更新锁文件
+set -e
+npm install --save-dev eslint@10 @eslint/js@10 globals eslint-config-prettier
+npm install --save-dev --save-exact prettier@3
+BASH
+```
+
+TypeScript 项目按需补充兼容的 `typescript` 与 `typescript-eslint`，保留已有编译器版本。将下列脚本合并到 `package.json`。单一配置的 TypeScript 项目可加 `"typecheck": "tsc --noEmit --project tsconfig.json"`，项目引用和框架沿用现有入口。
+
+```json
+{
+  "scripts": {
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint ."
+  }
+}
+```
+
+#### ESLint
+
+以下为 `eslint.config.mjs` 混合项目示例。纯 JavaScript 项目移除 `typescript-eslint` 导入、TypeScript 规则块以及首组文件中的 TypeScript 后缀。`.js` 默认按模块处理，CommonJS 项目按文件指定 `sourceType`。浏览器、框架和测试环境分别设置全局变量。将 `eslint-config-prettier` 放在规则之后。
+
+```javascript
+// 按文件类型配置规则，最后关闭与格式化冲突的检查
+import js from "@eslint/js";
+import prettier from "eslint-config-prettier/flat";
+import { defineConfig, globalIgnores } from "eslint/config";
+import globals from "globals";
+import tseslint from "typescript-eslint";
+
+export default defineConfig(
+  globalIgnores(["**/dist/", "**/build/", "**/coverage/"]),
+  {
+    files: ["**/*.{js,mjs,cjs,ts,mts,cts,tsx}"],
+    extends: [js.configs.recommended],
+    languageOptions: { globals: globals.nodeBuiltin },
+  },
+  {
+    files: ["**/*.{ts,mts,cts,tsx}"],
+    extends: [tseslint.configs.recommended],
+  },
+  prettier,
+);
+```
+
+#### Prettier
+
+在已有配置或 `.prettierrc.json` 中沿用项目风格。在 `.prettierignore` 排除构建产物、覆盖率和锁文件，ESLint 忽略项独立维护。参见 [Prettier 配置](https://prettier.io/docs/configuration)。
+
+### 运行检查
+
+`format` 会写入所有未忽略的匹配文件。仅改指定文件时直接向已安装的 Prettier 传路径，不向已有 `.` 的脚本追加参数。
+
+```bash
+/opt/homebrew/bin/bash -s -- 'src/path with spaces.ts' <<'BASH'
+# 将示例路径替换为本次允许格式化的文件
+npm exec -- prettier --write -- "$@"
+BASH
+```
+
+```bash
+/opt/homebrew/bin/bash -s -- <<'BASH'
+# 使用项目脚本只检查格式与规则
+set -e
+npm run format:check
+npm run lint
+BASH
+```
+
+TypeScript 项目还要运行已核实的类型检查脚本。
