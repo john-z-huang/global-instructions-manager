@@ -10,6 +10,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
+from codex_paths import home_paths
 from global_instructions_manager import (
     MAX_BYTES,
     GlobalAgentsError,
@@ -22,6 +23,7 @@ from global_instructions_manager import (
     _publish_file,
     _read_regular,
     _require_write_support,
+    _sync_directory,
 )
 
 # 文件名来自固定清单，不把用户路径、服务器名或其他 TOML 键当作文件名。
@@ -109,11 +111,18 @@ def _blocks(raw: bytes, label: str) -> list[Block]:
     return result
 
 
-def split_document(raw: bytes) -> dict[str, bytes]:
+def _raw_parts(raw: bytes) -> dict[str, bytes]:
     parts: dict[str, list[bytes]] = {name: [] for name in GROUPS}
     for block in _blocks(raw, LIVE):
         parts[block.module].append(block.raw)
     return {name: b"".join(chunks) for name, chunks in parts.items()}
+
+
+def split_document(raw: bytes) -> dict[str, bytes]:
+    """Keep portable paths only in the editable modules."""
+    return {
+        name: home_paths(data, expand=False) for name, data in _raw_parts(raw).items()
+    }
 
 
 def _module_blocks(name: str, raw: bytes) -> list[Block]:
@@ -126,6 +135,7 @@ def _module_blocks(name: str, raw: bytes) -> list[Block]:
 def merge_document(live: bytes, modules: dict[str, bytes]) -> bytes:
     """Reuse the live layout, including interleaved tables and repeated arrays."""
     original = _blocks(live, LIVE)
+    modules = {name: home_paths(data, expand=True) for name, data in modules.items()}
     pending: dict[tuple[bool, str], deque[bytes]] = defaultdict(deque)
     for name, data in modules.items():
         for block in _module_blocks(name, data):
@@ -147,7 +157,7 @@ def merge_document(live: bytes, modules: dict[str, bytes]) -> bytes:
         for i, piece in enumerate(result)
     )
     # 必须能重新拆回同样的模块，拒绝会改变注释归属或表作用域的拼接。
-    for name, data in split_document(merged).items():
+    for name, data in _raw_parts(merged).items():
         if data != modules[name] and data != modules[name] + newline:
             raise GlobalAgentsError(
                 f"{name} 合并后边界发生变化，请检查段首空行或段尾注释"
@@ -157,18 +167,18 @@ def merge_document(live: bytes, modules: dict[str, bytes]) -> bytes:
 
 def _state(parts: dict[str, bytes]) -> bytes:
     record = {
-        "version": 1,
+        "version": 2,
         "modules": {name: _digest(data) for name, data in parts.items()},
     }
     return (json.dumps(record, sort_keys=True, indent=2) + "\n").encode()
 
 
-def _baseline(raw: bytes) -> dict[str, str]:
+def _baseline(raw: bytes) -> tuple[int, dict[str, str]]:
     try:
         record = json.loads(raw)
         hashes = record["modules"]
         if (
-            record["version"] == 1
+            record["version"] in (1, 2)
             and isinstance(hashes, dict)
             and hashes.keys() == GROUPS.keys()
             and all(
@@ -176,7 +186,7 @@ def _baseline(raw: bytes) -> dict[str, str]:
                 for h in hashes.values()
             )
         ):
-            return hashes
+            return record["version"], hashes
     except (ValueError, KeyError, TypeError, RecursionError):
         pass
     raise GlobalAgentsError("config.d/.sync.json 损坏或版本不兼容，已停止")
@@ -214,36 +224,42 @@ def _reconcile(
             raise GlobalAgentsError("请先用 config split 建立同步基线")
         # 允许首次拆分中断后恢复，拒绝接管内容不同的未知文件。
         if any(
-            data is not None and data != current[name] for name, data in disk.items()
+            data is not None and home_paths(data, expand=False) != current[name]
+            for name, data in disk.items()
         ):
             raise GlobalAgentsError("缺少同步基线且已有模块与运行配置不同，拒绝覆盖")
-        return live, []
+        return (live if operation == "split" else home_paths(live, expand=True)), []
 
-    baseline = _baseline(state)
+    version, baseline = _baseline(state)
+    # 旧记录按原文计算指纹，迁移时仍须识别单侧或双侧尚未同步的编辑。
+    original = _raw_parts(live) if version == 1 else current
     selected = current.copy()
     conflicts = []
     for name, data in disk.items():
         if data is None:
             raise GlobalAgentsError(f"缺少 {name}，请恢复文件。清空模块请保留空文件")
         _module_blocks(name, data)
-        if data == current[name]:
+        portable = home_paths(data, expand=False)
+        if portable == current[name]:
             continue
-        local_changed = _digest(data) != baseline[name]
-        live_changed = _digest(current[name]) != baseline[name]
+        local_changed = _digest(data if version == 1 else portable) != baseline[name]
+        live_changed = _digest(original[name]) != baseline[name]
         if local_changed and live_changed:
             if prefer is None:
                 conflicts.append(name)
             elif prefer == "modules":
-                selected[name] = data
+                selected[name] = portable
         elif local_changed:
             if operation == "split":
                 conflicts.append(name)
             else:
-                selected[name] = data
+                selected[name] = portable
         elif live_changed and operation == "merge":
             conflicts.append(name)
-    if conflicts or selected == current:
+    if conflicts or operation == "split":
         return live, conflicts
+    if selected == current:
+        return home_paths(live, expand=True), []
     return merge_document(live, selected), []
 
 
@@ -256,6 +272,7 @@ def _write_changes(
     snapshot: dict[Path, bytes | None],
     changes: dict[Path, bytes],
     backup_path: Path | None,
+    module_backup: Path | None,
     stamp: str,
 ) -> None:
     _require_write_support()
@@ -271,11 +288,19 @@ def _write_changes(
             return
         directory.mkdir(mode=0o700, exist_ok=True)
         _check_directory_chain(directory)
-        # 先备份将被覆盖的模块。备份后再次核验所有输入，再按模块、主文件、基线顺序发布。
-        for path in changes:
-            prior = snapshot[path]
-            if prior is not None and path.name in GROUPS:
-                _backup(directory / f".{path.name}.{stamp}.bak", prior)
+        # 升级时在模块目录之外保存整套旧模块和旧基线，避免留下带绝对路径的副本。
+        if module_backup:
+            module_backup.mkdir(mode=0o700)
+            _check_directory_chain(module_backup)
+            for path, prior in snapshot.items():
+                if path.parent == directory and prior is not None:
+                    _backup(module_backup / path.name, prior)
+            _sync_directory(home)
+        else:
+            for path in changes:
+                prior = snapshot[path]
+                if prior is not None and path.name in GROUPS:
+                    _backup(directory / f".{path.name}.{stamp}.bak", prior)
         if _snapshot(home) != snapshot:
             raise GlobalAgentsError("备份期间发生外部修改，已停止")
         for path, data in changes.items():
@@ -335,10 +360,10 @@ def _run(
         if not conflicts:
             parts = split_document(merged)
             if operation != "restore" and live is not None and merged != live:
-                previous = split_document(live)
+                previous = _raw_parts(live)
                 to_live = [
                     name
-                    for name, data in split_document(merged).items()
+                    for name, data in _raw_parts(merged).items()
                     if data != previous[name]
                 ]
             for name, data in parts.items():
@@ -350,16 +375,25 @@ def _run(
                 changes[target] = merged
             if state != _state(parts):
                 changes[directory / STATE] = _state(parts)
-    # 首次建档即保存完整原件。后续只有替换运行文件或手动备份才再备份运行文件。
+    # 旧版升级或显式恢复时完整备份。恢复不能依赖旧同步记录仍然可读。
+    module_backup = None
+    if (
+        changes
+        and state is not None
+        and (operation == "restore" or _baseline(state)[0] == 1)
+    ):
+        module_backup = home / f"config.d.bak.{stamp}"
     backup = None
     if (
         live is not None
         and not conflicts
-        and (target in changes or operation == "backup" or state is None)
+        and (
+            target in changes or operation == "backup" or state is None or module_backup
+        )
     ):
         backup = home / f"{LIVE}.bak.{stamp}"
     if not preview and not conflicts and (changes or backup):
-        _write_changes(home, snapshot, changes, backup, stamp)
+        _write_changes(home, snapshot, changes, backup, module_backup, stamp)
     return {
         "ok": not conflicts,
         "operation": operation,
@@ -369,6 +403,7 @@ def _run(
         "to_live": to_live,
         "to_modules": to_modules,
         "backup_name": backup.name if backup else None,
+        "module_backup_name": module_backup.name if module_backup else None,
         "files": [str(p.relative_to(home)) for p in changes],
     }
 
