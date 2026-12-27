@@ -1,0 +1,91 @@
+# 分组回归样本。独立列出表名，以便发现缺失的模块映射。
+model = "alpha"
+approval_policy = "on-request"
+
+[agents]
+max_depth = 1
+[analytics]
+enabled = false
+[apps._default]
+enabled = true
+[audio]
+microphone_channel = 1
+[auto_review]
+circuit_break_action = "default"
+[browser_use]
+allow_history_access = false
+[cloud.skills]
+[code_mode]
+heartbeat_interval_s = 15
+[computer_use]
+default_app_access = "deny"
+[desktop]
+[experimental_thread_store]
+type = "local"
+[features]
+fast_mode = false
+[feedback]
+enabled = true
+[ghost_snapshot]
+disable_warnings = false
+[goals]
+max_goal_token_budget = 100000
+[history]
+persistence = "none"
+[[hooks.Interrupt]]
+matcher = ".*"
+[marketplaces.local]
+auto_update = false
+
+# [mcp_enterprise_managed_auth.idp]
+# client_id = "codex-cli"
+
+[mcp_servers."local.tools"]
+command = "cat"
+[memories]
+use_memories = false
+[model_providers.local_gateway]
+name = "Local"
+[notice]
+hide_rate_limit_model_nudge = true
+[orchestrator.mcp]
+[otel]
+environment = "development"
+[permissions.development.filesystem]
+"/workspace" = "read"
+[plugins._default]
+enabled = true
+
+# [profiles.review]
+# approval_policy = "never"
+
+[projects."/workspace"]
+trust_level = "untrusted"
+[realtime]
+transport = "webrtc"
+[responses]
+process_mode = "streaming"
+[responses_api_metadata]
+workflow = "review"
+[rollout_trace]
+max_bytes = 1048576
+[sandbox_workspace_write]
+exclude_slash_tmp = false
+[shell_environment_policy]
+exclude = ["*TOKEN*"]
+[[skills.config]]
+path = "/workspace/skills/review"
+enabled = false
+[[tool_suggest.disabled_tools]]
+id = "github"
+type = "connector"
+[tools]
+history = true
+[tui]
+agents_overview_grouping = "project"
+[windows]
+allow_mxc = true
+
+# 备选表与根级字符串互斥，仍需登记同名模块。
+# [approval_policy.granular]
+# rules = true

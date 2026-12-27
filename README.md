@@ -59,7 +59,11 @@ Codex 读取完整的 `~/.codex/config.toml`。日常可编辑 `~/.codex/config.
 
 首次拆分要求已有可解析的用户配置，保留运行文件的每个字节。第 4 版同步记录管理 42 个文件。根级选项写入 `base.toml`，41 个可写成表的顶层键各自对应同名文件。保留完整表头，例如 `[[skills.config]]` 和 `[mcp_servers.example]`。子表、点分键和内联表按最外层键归组。
 
-未配置分组的文件只含中文用途注释。管理器不会为它写入表头、示例值或默认值，也不会把纯注释模块合并到运行文件。启用时按[带注释的参考模板](docs/config-temple-with-annotation.toml)添加所需设置。删除最后一项设置时也要移除空表头，保留模块文件。字符串形式的 `approval_policy` 属于根级选项，分项表形式归入 `approval_policy.toml`，两种写法不能同时存在。
+未配置分组的文件只含中文用途注释。管理器不会为它写入表头、示例值或默认值，也不会把纯注释模块合并到运行文件。删除最后一项设置时也要移除空表头，保留模块文件。字符串形式的 `approval_policy` 属于根级选项，分项表形式归入 `approval_policy.toml`，两种写法不能同时存在。
+
+查阅配置项时，可在 `~/.codex/config.d/config-templates/` 中打开与根目录模块同名的 TOML 文件。各模块列出配置项的用途、默认值、可选值和示例。互斥或兼容写法可查阅 `alternatives/` 子目录，按需选择一种写法。
+
+管理器只同步 `config.d` 根目录的模块，不会递归加载模板。要启用某项设置，将所需配置项和对应表头复制到根目录的同名模块，避免重复定义。`config-templates/requirements.toml` 单独说明管理员策略，不应合并到用户的 `config.toml`。
 
 | `~/.codex/config.d/` 中的文件 | 用途 |
 |---|---|

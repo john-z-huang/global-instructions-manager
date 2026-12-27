@@ -98,7 +98,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_all_template_tables_and_alternatives_have_exact_module_names(self):
         # 模板包含仅在注释中展示的备选表，不能只测试 tomllib 读出的活动键。
-        raw = (ROOT / "docs" / "config-temple-with-annotation.toml").read_bytes()
+        raw = (ROOT / "tests" / "fixtures" / "config-groups.toml").read_bytes()
         keys = set(re.findall(r"(?m)^(?:# *)?\[\[?(\w+)[.\]]", raw.decode()))
         self.assertEqual(
             set(config.GROUPS), {"base.toml", *(f"{k}.toml" for k in keys)}
@@ -112,6 +112,19 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(key=key):
                 src = f"[{key}.example]\nvalue = true\n".encode()
                 self.assertEqual(config.split_document(src)[f"{key}.toml"], src)
+
+    def test_template_directory_is_outside_config_sync(self):
+        config.manage_config("split")
+        templates = self.directory / "config-templates"
+        templates.mkdir()
+        (templates / "base.toml").write_bytes(b'model = "reference"\n')
+        policy = templates / "requirements.toml"
+        policy.write_bytes(b'allowed_sandbox_modes = ["read-only"]\n')
+        before = self.snapshot()
+        for op in ("validate", "diff", "split", "merge", "sync"):
+            with self.subTest(op=op):
+                self.assertFalse(config.manage_config(op)["changed"])
+                self.assertEqual(self.snapshot(), before)
 
     def test_inactive_modules_have_only_local_comments(self):
         original = b'model = "alpha"\napproval_policy = "never"\n'
