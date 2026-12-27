@@ -57,18 +57,75 @@ Codex 读取完整的 `~/.codex/config.toml`。日常可编辑 `~/.codex/config.
 /opt/homebrew/bin/bash ./global-instructions-manager config split
 ```
 
-首次拆分要求已有可解析的用户配置，保留原文件的每个字节。所有模块都保存在本机，空模块会保留空文件。模块名固定，文件内容仍使用原来的完整表头，如 `[[skills.config]]`、`[mcp_servers.example]`。
+首次拆分要求已有可解析的用户配置，保留运行文件的每个字节。第 4 版同步记录管理 42 个文件。根级选项写入 `base.toml`，41 个可写成表的顶层键各自对应同名文件。保留完整表头，例如 `[[skills.config]]` 和 `[mcp_servers.example]`。子表、点分键和内联表按最外层键归组。
 
-| `~/.codex/config.d/` 中的文件 | 负责的顶层键 |
+未配置分组的文件只含中文用途注释。管理器不会为它写入表头、示例值或默认值，也不会把纯注释模块合并到运行文件。启用时按[带注释的参考模板](docs/config-temple-with-annotation.toml)添加所需设置。删除最后一项设置时也要移除空表头，保留模块文件。字符串形式的 `approval_policy` 属于根级选项，分项表形式归入 `approval_policy.toml`，两种写法不能同时存在。
+
+| `~/.codex/config.d/` 中的文件 | 用途 |
 |---|---|
-| `base.toml` | 模型、普通顶层设置和下表未列出的其他键 |
-| `features.toml` | `features`，包括 `features.multi_agent_v2` |
-| `agents.toml` | `agents`，与 `~/.codex/agents/*.toml` 的独立角色文件分开 |
-| `permissions.toml` | `permissions`、`sandbox_workspace_write`、`shell_environment_policy` |
-| `plugins.toml` | `plugins`、`marketplaces`、`apps` |
-| `skills.toml` | `skills`，包括按名称或路径配置的启停清单 |
-| `projects.toml` | `projects`，包括本机项目信任记录 |
-| `mcp-servers.toml` | `mcp_servers`，包括服务参数和环境变量 |
+| `base.toml` | 根级选项，如 `model`、`developer_instructions`、`notify`。 |
+| `agents.toml` | 管理子代理角色、并发数、嵌套深度和默认模型。 |
+| `analytics.toml` | 控制是否向 OpenAI 发送产品分析数据。 |
+| `approval_policy.toml` | 设置分项审批策略。使用 granular 表时，不能同时设置同名的字符串策略。 |
+| `apps.toml` | 管理连接器及其账号、工具的默认策略和单独权限。 |
+| `audio.toml` | 选择实时语音使用的麦克风、输入声道和扬声器。 |
+| `auto_review.toml` | 配置自动审批的审核策略、历史检索预算和超时时间。 |
+| `browser_use.toml` | 设置浏览器历史访问权限和各网站来源的访问规则。 |
+| `cloud.toml` | 管理云端提供的功能，包括云端技能的可用性。 |
+| `code_mode.toml` | 设置 Code Mode 会话的心跳间隔。 |
+| `computer_use.toml` | 指定桌面自动化可以访问的应用及各平台的访问规则。 |
+| `desktop.toml` | 保存桌面客户端偏好，包括按路径选择的打开方式。 |
+| `experimental_thread_store.toml` | 选择实验性会话存储后端。 |
+| `features.toml` | 管理 Codex 功能开关和各功能的运行参数。 |
+| `feedback.toml` | 控制 Codex 的产品反馈收集功能。 |
+| `ghost_snapshot.toml` | 保留旧版快照的文件忽略规则和警告选项，供兼容读取。 |
+| `goals.toml` | 限制目标任务可设置的最大令牌预算。 |
+| `history.toml` | 设置本地输入历史文件 history.jsonl 的保存方式和大小上限。 |
+| `hooks.toml` | 按生命周期事件配置钩子的匹配规则、处理程序和启用状态。 |
+| `marketplaces.toml` | 按名称登记插件市场及其来源。 |
+| `mcp_enterprise_managed_auth.toml` | 为采用企业托管认证的 MCP 服务与插件配置共享身份提供商。 |
+| `mcp_servers.toml` | 按服务名配置 MCP 的本地启动命令或远程连接方式。 |
+| `memories.toml` | 控制跨会话记忆的存储版本、提取、整合和使用。 |
+| `model_providers.toml` | 注册自定义模型提供商，配置接口地址、认证方式和请求参数。 |
+| `notice.toml` | 记录产品提示的显示偏好和模型迁移状态。 |
+| `orchestrator.toml` | 控制编排器可用的 MCP 和技能集成。 |
+| `otel.toml` | 设置 OpenTelemetry 日志、指标与追踪数据的导出方式。 |
+| `permissions.toml` | 定义可按名称选用的权限方案，包括文件系统和网络访问边界。 |
+| `plugins.toml` | 配置插件的默认启用状态及单个插件的设置。 |
+| `profiles.toml` | 定义内嵌配置档案，按所选档案覆盖模型、功能和界面设置。 |
+| `projects.toml` | 按本地项目路径保存信任级别等项目设置。 |
+| `realtime.toml` | 选择实时会话的传输协议、版本、语音和会话类型。 |
+| `responses.toml` | 控制模型响应的处理时机，包括流式处理和收到完整响应后再处理。 |
+| `responses_api_metadata.toml` | 设置随 Responses API 请求发送的元数据。请勿在此填写凭据。 |
+| `rollout_trace.toml` | 限制本地会话轨迹的总大小和单条记录的载荷大小。 |
+| `sandbox_workspace_write.toml` | 设置工作区写入沙箱的附加可写目录、临时目录和网络访问权限。 |
+| `shell_environment_policy.toml` | 控制 Shell 子进程继承、过滤和显式设置的环境变量。 |
+| `skills.toml` | 管理技能的启用状态、目录展示、指令注入和上下文预算。 |
+| `tool_suggest.toml` | 设置可向用户推荐的连接器和插件，以及推荐排除规则。 |
+| `tools.toml` | 配置内置工具的可用性和行为，包括网页搜索及图像生成等工具。 |
+| `tui.toml` | 设置终端界面的主题、快捷键、渲染方式和交互偏好。 |
+| `windows.toml` | 配置 Windows 专用的沙箱后端和 MXC 选项。 |
+
+### 升级旧版模块
+
+管理器按第 1、2 版的八个模块或第 3 版的十二个模块比较两端改动。首次升级时，共享模块内的改动仍按整个旧文件判断冲突。确认没有冲突后，使用 `config split` 从运行文件单向拆分，或使用 `config sync` 合并两端的编辑。第 4 版格式只涉及本地同步记录，保留原有的 Codex 记忆版本。
+
+升级会从 `permissions.toml` 拆出 `sandbox_workspace_write` 和 `shell_environment_policy`，从 `plugins.toml` 拆出 `apps` 和 `marketplaces`，并将 `mcp-servers.toml` 迁移为 `mcp_servers.toml`。旧文件保留为隐藏的 `.bak` 备份。若发现旧记录未登记的文件或遇到未登记的顶层分组，管理器会在写入前停止。核对已有改动和备份后再处理，勿手工修改同步指纹。
+
+### 记忆设置与中文写作偏好
+
+[V2 中文注释示例](docs/memories.toml)列出了 15 个记忆字段。只需按需选取设置，保留已有的个性化值。要表达写作语言偏好，可在 `base.toml` 第一个表头之前加入下列内容。已有 `developer_instructions` 时，将要求并入现有文本，避免重复定义。
+
+```toml
+# 记忆写作偏好。此项是顶层开发者指令，放在第一个表头之前。
+developer_instructions = """
+创建或更新 Codex 记忆文档时，用简体中文撰写自然语言正文，包括会话摘要、全局摘要和用户明确要求保存的笔记。
+保留系统规定的标题、字段名、文档结构和文件名。代码、命令、路径、标识符、错误信息和必要的原文引用保持原样。
+仅在记忆任务中应用这项语言偏好，不改变其他任务的输出语言。
+"""
+```
+
+这是会话级开发者指令。它可以引导主动记忆笔记和收到该指令的整合任务。后台逐会话提取使用独立的内置提示词，无法保证 `rollout_summaries/` 的正文语言。配置同步不会翻译已有文件。
 
 ### 主目录路径
 
@@ -93,7 +150,9 @@ Codex 读取完整的 `~/.codex/config.toml`。日常可编辑 `~/.codex/config.
 
 JSON 中的 `to_live` 表示模块写回运行文件，`to_modules` 表示运行文件拆回模块。`files` 为空且 `ok` 为 true 表示已经同步。校验不检查具体 Codex 版本支持哪些字段。写操作均接受 `--dry-run`。如需单向同步，`split` 只接收运行文件的变化，`merge` 只接收模块的变化。两者遇到反方向的未同步修改会停止。
 
-管理器用 `.sync.json` 中的模块指纹判断变化，注释、空行和换行也算修改。例如，在界面修改技能开关，同时编辑 `agents.toml`，可用一次 `sync` 合并。若同一模块两端改成不同内容，命令退出 1，`conflicts` 列出冲突模块，本次不写入。优先手动对照并统一双方内容。确认可以舍弃冲突一侧的修改时，可为 `config sync` 加 `--prefer live` 或 `--prefer modules`，先搭配 `--dry-run` 预览。这一选择对全部冲突模块生效，其他模块仍按各自的变化方向同步。
+管理器用 `.sync.json` 中的模块指纹判断变化。已配置模块的注释、空行和换行也算修改。合并时为分隔相邻模块补上的换行只保留在运行文件中，防止末尾注释被归给下一张表。只有说明的分组按空配置比较，单独编辑说明不会触发运行文件写入。
+
+例如，在界面修改技能开关，同时编辑 `agents.toml`，可用一次 `sync` 合并。若同一模块两端改成不同内容，`sync` 默认退出 1，`conflicts` 列出冲突模块，本次不写入。优先手动对照并统一双方内容。确认可以舍弃冲突一侧的修改时，可为 `config sync` 加 `--prefer live` 或 `--prefer modules`，先搭配 `--dry-run` 预览。这一选择对全部冲突模块生效，其他模块仍按各自的变化方向同步。
 
 编辑模块时把整行注释放在对应表头或字段的正上方，保留表头。删除设置时清空对应内容并保留文件。缺文件、未登记的 TOML、跨模块放置字段、无效 TOML 或不安全的链接会阻止正常同步。
 

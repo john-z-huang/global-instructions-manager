@@ -1,0 +1,51 @@
+# Codex 本地记忆设置。总开关在 features.toml 的 [features] 下，需启用 memories。
+# 下方只启用四项 V2 设置。带 # 的赋值是可选示例，保持注释即可沿用当前客户端的默认行为。
+# 写作语言由 base.toml 顶层的 developer_instructions 表达偏好，[memories] 没有语言字段。
+[memories]
+
+# 存储版本可选 "v1" 或 "v2"。显式选择 V2，读写目录为 $CODEX_HOME/memories_v2/。
+# 未设置 CODEX_HOME 时，目录通常是 ~/.codex/memories_v2/。
+version = "v2"
+
+# 允许将新会话用作后台提取的输入。关闭后，新会话不再参与生成，已有记忆不会因此删除。
+generate_memories = true
+
+# 允许后续会话使用已有记忆。此项控制读取，生成开关可独立设置。
+use_memories = true
+
+# 在客户端支持时提供专用记忆工具，例如检索记忆、读取摘要和按用户要求添加笔记。
+dedicated_tools = true
+
+# 仅在使用 V1 时可同时生成 V2 记忆。明确选用 V2 后只写 V2，无需开启双写。
+# dual_write = false
+
+# 设为 true 时，使用 MCP、网页搜索等外部上下文的会话会被排除在记忆生成之外。
+# disable_on_external_context = false
+
+# 第一阶段从符合条件的会话中提取摘要，以下设置控制候选范围和提取成本。
+# 会话最后活动后至少等待多少小时才可入选，范围 1–48。达到门槛不代表立即执行。
+# min_rollout_idle_hours = 6
+
+# 候选会话的最大年龄，单位为天，范围 0–90。此项不控制已有摘要的保留期。
+# max_rollout_age_days = 10
+
+# 每轮最多领取多少个候选会话，范围 1–128。调高可能增加单轮用量。
+# max_rollouts_per_startup = 2
+
+# 启动后台生成时，各用量限制窗口需要保留的最低额度百分比，范围 0–100。
+# min_rate_limit_remaining_percent = 25
+
+# 可单独指定逐会话提取模型。取消注释时请替换为当前服务可用的模型名。
+# extract_model = "gpt-5.2-codex"
+
+# 第二阶段整合会话摘要并维护 memory_summary.md。未指定模型时由服务提供方选择。
+# consolidation_model = "gpt-5.2-codex"
+
+# 整合请求的服务层级。"default" 表示标准层，不影响普通对话的设置。
+# consolidation_service_tier = "default"
+
+# 每轮整合可选取的近期原始记忆数上限，范围 1–4096。
+# max_raw_memories_for_consolidation = 256
+
+# 原始记忆距上次使用的最长天数，范围 0–365。超过后会影响整合筛选和过期清理。
+# max_unused_days = 30
