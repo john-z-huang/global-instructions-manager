@@ -207,7 +207,7 @@ class GlobalAgentsTests(unittest.TestCase):
             patch.object(os, "close", wraps=os.close) as close,
             self.assertRaisesRegex(self.global_agents.GlobalAgentsError, "备份失败"),
         ):
-            self.global_agents._backup(self.root, b"original")
+            self.global_agents._backup(self.root / "backup.md", b"original")
         close.assert_called_once()
 
     def test_backup_collision_and_backup_failure_leave_target_unchanged(self):
@@ -329,8 +329,8 @@ class GlobalAgentsTests(unittest.TestCase):
         self._set_candidate("candidate v2")
         real_backup = self.global_agents._backup
 
-        def backup_then_external_edit(parent, data):
-            result = real_backup(parent, data)
+        def backup_then_external_edit(path, data):
+            result = real_backup(path, data)
             self.target.write_bytes(external)
             return result
 

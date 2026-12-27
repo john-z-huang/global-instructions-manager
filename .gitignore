@@ -5,3 +5,14 @@ __pycache__/
 .serena/
 dist/
 .DS_Store
+
+# 用户运行配置、同步状态和备份只保留在本机
+.codex/
+config.d/
+config.toml
+config.toml.bak.*
+*.config.toml
+**/codex/skills.toml
+**/codex/projects.toml
+**/codex/mcp-servers.toml
+**/codex/mcp_servers.toml
