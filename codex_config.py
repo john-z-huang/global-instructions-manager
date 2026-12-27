@@ -383,6 +383,10 @@ def _reconcile(
         portable = home_paths(data, expand=False)
         if portable == current[name]:
             continue
+        if operation == "merge":
+            # 单向合并以模块为准，包括运行文件单侧新增、修改或删除的配置。
+            selected[name] = portable
+            continue
         local = data if version == 1 else portable
         prior_live = original[name]
         if version == STATE_VERSION:
@@ -406,8 +410,6 @@ def _reconcile(
                 conflicts.append(name)
             else:
                 selected[name] = portable
-        elif live_changed and operation == "merge":
-            conflicts.append(name)
     if conflicts or operation == "split":
         return live, conflicts
     if selected == current:

@@ -407,7 +407,11 @@ class ConfigTests(unittest.TestCase):
         memory = self.legacy_config()
         edited = memory + b"generate_memories = false\n"
         self.live.write_bytes(self.live.read_bytes().replace(memory, edited))
-        self.assertEqual(config.manage_config("merge")["conflicts"], ["base.toml"])
+        before = self.snapshot()
+        preview = config.manage_config("merge", dry_run=True)
+        self.assertTrue(preview["ok"])
+        self.assertEqual(preview["to_live"], ["memories.toml"])
+        self.assertEqual(self.snapshot(), before)
         self.memories.write_bytes(b"memories.version = 'v1'\n")
         before = self.snapshot()
         for operation in ("merge", "sync"):
@@ -463,7 +467,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.live.write_bytes(EXAMPLE.replace(b"max_depth = 1", b"max_depth = 2"))
         before = self.snapshot()
-        for op in ("split", "merge", "sync", "diff", "validate"):
+        for op in ("split", "sync", "diff", "validate"):
             self.assertEqual(config.manage_config(op)["conflicts"], ["agents.toml"])
         self.assertEqual(before, self.snapshot())
         result = config.manage_config("sync", prefer="live")
@@ -475,14 +479,60 @@ class ConfigTests(unittest.TestCase):
         config.manage_config("sync", prefer="modules")
         self.assertIn(b"max_depth=4", self.live.read_bytes())
 
-    def test_merge_is_not_allowed_to_discard_app_changes(self):
+    def test_merge_overwrites_live_only_base_change_after_backup(self):
+        config.manage_config("split")
+        edited = EXAMPLE.replace(b"alpha", b"beta")
+        self.live.write_bytes(edited)
+        before = self.snapshot()
+        preview = config.manage_config("merge", dry_run=True)
+        self.assertTrue(preview["ok"])
+        self.assertFalse(preview["changed"])
+        self.assertEqual(preview["conflicts"], [])
+        self.assertEqual(preview["to_live"], ["base.toml"])
+        self.assertEqual(preview["to_modules"], [])
+        self.assertEqual(preview["files"], ["config.toml"])
+        self.assertEqual(self.snapshot(), before)
+
+        result = config.manage_config("merge")
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["to_live"], preview["to_live"])
+        self.assertEqual((self.codex / result["backup_name"]).read_bytes(), edited)
+        self.assertEqual(self.live.read_bytes(), EXAMPLE)
+        after = self.snapshot()
+        self.assertFalse(config.manage_config("merge")["changed"])
+        self.assertEqual(self.snapshot(), after)
+
+    def test_merge_uses_modules_for_two_sided_edits_and_live_only_tables(self):
+        self.live.write_bytes(b'model = "original"\n[agents]\nmax_depth = 1\n')
+        config.manage_config("split")
+        self.base.write_bytes(b'model = "module"\n')
+        self.agents.write_bytes(b"[agents]\nmax_depth = 3\n")
+        edited = (
+            b'model = "app"\n[agents]\nmax_depth = 2\n[history]\npersistence = "none"\n'
+        )
+        self.live.write_bytes(edited)
+        self.assertEqual(
+            config.manage_config("sync")["conflicts"], ["base.toml", "agents.toml"]
+        )
+        result = config.manage_config("merge")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["conflicts"], [])
+        self.assertEqual(
+            result["to_live"], ["base.toml", "agents.toml", "history.toml"]
+        )
+        self.assertEqual(result["to_modules"], [])
+        self.assertEqual(
+            self.live.read_bytes(), b'model = "module"\n[agents]\nmax_depth = 3\n'
+        )
+        self.assertEqual((self.codex / result["backup_name"]).read_bytes(), edited)
+        self.assertFalse(config.manage_config("diff")["files"])
+        self.assertFalse(config.manage_config("sync")["changed"])
+
+    def test_split_accepts_app_changes(self):
         config.manage_config("split")
         self.live.write_bytes(EXAMPLE.replace(b"alpha", b"beta"))
-        before = self.snapshot()
-        self.assertFalse(config.manage_config("merge")["ok"])
-        self.assertEqual(self.snapshot(), before)
         config.manage_config("split")
-        self.assertIn(b"beta", (self.directory / "base.toml").read_bytes())
+        self.assertIn(b"beta", self.base.read_bytes())
 
     def test_merge_keeps_trailing_comments_with_their_module(self):
         for newline in (b"\n", b"\r\n"):

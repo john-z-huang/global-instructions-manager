@@ -148,7 +148,11 @@ developer_instructions = """
 /opt/homebrew/bin/bash ./global-instructions-manager config validate
 ```
 
-JSON 中的 `to_live` 表示模块写回运行文件，`to_modules` 表示运行文件拆回模块。`files` 为空且 `ok` 为 true 表示已经同步。校验不检查具体 Codex 版本支持哪些字段。写操作均接受 `--dry-run`。如需单向同步，`split` 只接收运行文件的变化，`merge` 只接收模块的变化。两者遇到反方向的未同步修改会停止。
+JSON 中的 `to_live` 表示模块写回运行文件，`to_modules` 表示运行文件拆回模块。`files` 为空且 `ok` 为 true 表示已经同步。校验不检查具体 Codex 版本支持哪些字段。写操作均接受 `--dry-run`。
+
+- `config split` 将运行文件拆分到模块目录。若拆分会覆盖模块中尚未合并的改动，操作会停止。
+- `config merge` 以 `~/.codex/config.d/` 中的模块为准，合并后写入 `~/.codex/config.toml`。即使两侧都修改了同一模块，也采用模块内容。**只在运行文件中新增的设置会被移除，修改或删除的设置会恢复为模块中的内容。** 写入前会备份原运行文件。可先用 `config merge --dry-run` 核对 `to_live` 和 `backup_name`。
+- `config sync` 双向同步两侧的改动，同一模块出现不同改动时默认停止。
 
 管理器用 `.sync.json` 中的模块指纹判断变化。已配置模块的注释、空行和换行也算修改。合并时为分隔相邻模块补上的换行只保留在运行文件中，防止末尾注释被归给下一张表。只有说明的分组按空配置比较，单独编辑说明不会触发运行文件写入。
 
