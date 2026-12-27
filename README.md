@@ -1,6 +1,6 @@
 # Global Instructions Manager
 
-管理 Codex 的全局指令 `~/.codex/AGENTS.md` 和[自定义子代理](#同步-codex-子代理)，支持预览差异、检测本地修改和更新前备份。运行时只需要 Python 3.11 或更新版本的标准库。写入支持 macOS 和提供 `renameat2` 的 Linux。
+管理 Codex 的全局指令 `~/.codex/AGENTS.md`、[本机 TOML 配置](#管理-codex-toml-配置)和[自定义子代理](#同步-codex-子代理)，支持预览差异、检测本地修改和更新前备份。运行时只需要 Python 3.11 或更新版本的标准库。写入支持 macOS 和提供 `renameat2` 的 Linux。
 
 ## 运行与预览
 
@@ -41,6 +41,58 @@ python3 ./global_instructions_manager.py show
 | `locally_modified` | 受管文件有本地修改。先保存需要保留的内容，确认替换后加 `--replace-local`。 |
 
 两个接管或替换选项互斥。模板使用 UTF-8 Markdown，最大 2,000,000 字节。`{{HOME}}` 会替换为当前用户主目录。模板中以绝对路径引用的本地文件须位于主目录内且可安全读取。
+
+## 管理 Codex TOML 配置
+
+Codex 读取完整的 `~/.codex/config.toml`。日常可编辑 `~/.codex/config.d/` 中的小文件，再手动运行 `config sync`。管理器也会把 Codex 界面写回的变化同步到相应模块。没有后台监听，不会重启应用或改动项目级配置、其他 Profile、全局指令和子代理角色文件。
+
+### 首次拆分
+
+在仓库根目录运行。以下示例采用 macOS 的 Homebrew Bash，其他环境按上文选择解释器。
+
+```bash
+# 只读预览首次拆分，不创建目录、锁或备份
+/opt/homebrew/bin/bash ./global-instructions-manager config split --dry-run
+# 确认 ok 为 true 后，先备份现有 config.toml，再生成本机模块和同步记录
+/opt/homebrew/bin/bash ./global-instructions-manager config split
+```
+
+首次拆分要求已有可解析的用户配置，保留原文件的每个字节。所有模块都保存在本机，空模块会保留空文件。模块名固定，文件内容仍使用原来的完整表头，如 `[[skills.config]]`、`[mcp_servers.example]`。
+
+| `~/.codex/config.d/` 中的文件 | 负责的顶层键 |
+|---|---|
+| `base.toml` | 模型、普通顶层设置和下表未列出的其他键 |
+| `features.toml` | `features`，包括 `features.multi_agent_v2` |
+| `agents.toml` | `agents`，与 `~/.codex/agents/*.toml` 的独立角色文件分开 |
+| `permissions.toml` | `permissions`、`sandbox_workspace_write`、`shell_environment_policy` |
+| `plugins.toml` | `plugins`、`marketplaces`、`apps` |
+| `skills.toml` | `skills`，包括按名称或路径配置的启停清单 |
+| `projects.toml` | `projects`，包括本机项目信任记录 |
+| `mcp-servers.toml` | `mcp_servers`，包括服务参数和环境变量 |
+
+### 日常同步
+
+```bash
+# 预览两端改动，只显示文件名和流向，不打印私人内容
+/opt/homebrew/bin/bash ./global-instructions-manager config diff
+# 确认没有冲突后，备份将被替换的文件并双向同步
+/opt/homebrew/bin/bash ./global-instructions-manager config sync
+# 只读检查 TOML 语法、模块归属和合并计划
+/opt/homebrew/bin/bash ./global-instructions-manager config validate
+```
+
+JSON 中的 `to_live` 表示模块写回运行文件，`to_modules` 表示运行文件拆回模块。`files` 为空且 `ok` 为 true 表示已经同步。校验不检查具体 Codex 版本支持哪些字段。写操作均接受 `--dry-run`。如需单向同步，`split` 只接收运行文件的变化，`merge` 只接收模块的变化。两者遇到反方向的未同步修改会停止。
+
+管理器用 `.sync.json` 中的模块指纹判断变化，注释、空行和换行也算修改。例如，在界面修改技能开关，同时编辑 `agents.toml`，可用一次 `sync` 合并。若同一模块两端改成不同内容，命令退出 1，`conflicts` 列出冲突模块，本次不写入。优先手动对照并统一双方内容。确认可以舍弃冲突一侧的修改时，可为 `config sync` 加 `--prefer live` 或 `--prefer modules`，先搭配 `--dry-run` 预览。这一选择对全部冲突模块生效，其他模块仍按各自的变化方向同步。
+
+编辑模块时把整行注释放在对应表头或字段的正上方，保留表头。删除设置时清空对应内容并保留文件。缺文件、未登记的 TOML、跨模块放置字段、无效 TOML 或不安全的链接会阻止正常同步。
+
+### 备份和恢复
+
+- `config backup` 单独保存完整运行文件。首次拆分和每次替换运行文件前都会创建并逐字节校验 `~/.codex/config.toml.bak.<时间戳>`。以实际写入返回的 `backup_name` 为准。
+- `config restore` 接受一个运行文件备份名，仅从 `~/.codex/` 读取。先加 `--dry-run` 预览。恢复会更新运行文件和全部模块，替换前备份原件。被替换的模块备份为 `config.d/.<模块文件名>.<时间戳>.bak`。
+- 运行文件、模块、同步记录和备份都留在用户目录，可能包含凭据。程序不会上传或写入 Git 工作树。新建目录权限为 `0700`，发布的文件权限为 `0600`。不要把实际配置、备份或配置差异提交到版本库。
+- 文件按模块、运行文件、同步记录的顺序逐个原子发布。合作锁无法阻止外部程序同时编辑。发生中断时，先检查备份和 `config diff`，确认状态后再同步。首次拆分中断时会复用与原件一致的模块。
 
 ## 同步 Codex 子代理
 

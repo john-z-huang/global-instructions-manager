@@ -373,7 +373,13 @@ def _cleanup_agents_stage(raw_fd: int | None, temporary: Path) -> None:
 
 
 def _publish_file(
-    parent: Path, target: Path, data: bytes, mode: int, *, replace: bool
+    parent: Path,
+    target: Path,
+    data: bytes,
+    mode: int,
+    *,
+    replace: bool,
+    expected: bytes | None = None,
 ) -> None:
     try:
         fd, raw_temp = tempfile.mkstemp(prefix=f".{target.name}.stage-", dir=parent)
@@ -392,6 +398,8 @@ def _publish_file(
         if staged != data:
             raise GlobalAgentsError("暂存文件校验失败")
         if replace:
+            if expected is not None and not _file_matches(target, expected):
+                raise GlobalAgentsError("暂存期间目标被外部修改，已停止替换")
             os.replace(temporary, target)
         else:
             _noreplace_rename(temporary, target)
@@ -801,9 +809,33 @@ def manage_global_agents(
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="global-instructions-manager",
-        description="管理 Codex 全局指令和子代理配置，更新已有内容前先备份",
+        description="管理 Codex 全局指令、子代理及本机 TOML 配置",
     )
     commands = parser.add_subparsers(dest="action", required=True)
+    config = commands.add_parser(
+        "config", help="在本机拆分、合并和同步 Codex TOML 配置"
+    )
+    operations = config.add_subparsers(dest="operation", required=True)
+    for operation, help_text in (
+        ("split", "首次拆分或将运行配置中的改动同步到模块"),
+        ("merge", "将模块改动合并到运行配置"),
+        ("sync", "双向同步，同一模块冲突时停止"),
+        ("diff", "只读预览双向同步计划，不显示配置正文"),
+        ("validate", "只读检查 TOML、模块归属和合并结果"),
+        ("backup", "备份当前 config.toml"),
+        ("restore", "从指定备份恢复运行配置和模块"),
+    ):
+        sub = operations.add_parser(operation, help=help_text)
+        if operation not in ("diff", "validate"):
+            sub.add_argument("--dry-run", action="store_true", help="仅预览，不写入")
+        if operation == "restore":
+            sub.add_argument(
+                "backup_name", help="~/.codex/ 内的 config.toml.bak.* 文件名"
+            )
+        if operation == "sync":
+            sub.add_argument(
+                "--prefer", choices=("live", "modules"), help="指定冲突模块的来源"
+            )
     show = commands.add_parser("show", help="只读查看状态和内容指纹")
     update = commands.add_parser(
         "update", aliases=["install"], help="创建或更新全局指令或指定的子代理配置"
@@ -833,14 +865,24 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        result = manage_global_agents(
-            args.action,
-            args.source,
-            subagents=args.subagents,
-            dry_run=args.dry_run,
-            adopt=args.adopt,
-            replace_local=args.replace_local,
-        )
+        if args.action == "config":
+            from codex_config import manage_config
+
+            result = manage_config(
+                args.operation,
+                dry_run=getattr(args, "dry_run", False),
+                prefer=getattr(args, "prefer", None),
+                backup_name=getattr(args, "backup_name", None),
+            )
+        else:
+            result = manage_global_agents(
+                args.action,
+                args.source,
+                subagents=args.subagents,
+                dry_run=args.dry_run,
+                adopt=args.adopt,
+                replace_local=args.replace_local,
+            )
     except GlobalAgentsError as error:
         print(
             json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False),
@@ -848,8 +890,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if result.get("ok", True) else 1
 
 
 if __name__ == "__main__":
+    # -I 隔离模式不搜索脚本目录。只从仓库加载同级实现，复用当前模块的文件保护逻辑。
+    sys.path.append(str(Path(__file__).resolve().parent))
+    sys.modules["global_instructions_manager"] = sys.modules[__name__]
     sys.exit(main())
