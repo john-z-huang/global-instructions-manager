@@ -58,9 +58,50 @@ class LauncherTests(unittest.TestCase):
             )
             self.assertFalse(json.loads(run(*script, "update"))["changed"])
 
+    def test_subagent_preview_and_sync_are_separate_from_global_instructions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            (home / "python3").symlink_to(sys.executable)
+            env = {"HOME": str(home), "PATH": f"{home}:/usr/bin:/bin"}
+
+            def run(*args):
+                result = subprocess.run(
+                    [os.getenv("BASH_MODERN", "bash"), ROOT / CLI, *args],
+                    check=False,
+                    cwd=home,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)["subagents"]
+
+            preview = run("update", "--subagents", "--dry-run")
+            self.assertEqual(len(preview), 4)
+            self.assertTrue(all(item["plan_action"] == "create" for item in preview))
+            self.assertFalse((home / ".codex").exists())
+            installed = run("install", "--subagents")
+            self.assertEqual(len(installed), 4)
+            for item in installed:
+                target = Path(item["target"])
+                self.assertEqual(target.parent, home / ".codex/agents")
+                self.assertEqual(
+                    target.read_bytes(), (ROOT / item["source"]).read_bytes()
+                )
+            status = run("show", "--subagents", "tio-change-verification")
+            self.assertEqual(len(status), 1)
+            self.assertEqual(status[0]["status"], "up_to_date")
+            self.assertNotIn("diff", status[0])
+            self.assertTrue(
+                all(not item["changed"] for item in run("update", "--subagents"))
+            )
+            self.assertFalse((home / ".codex/AGENTS.md").exists())
+
     def test_bash_entry_points_preserve_arguments_and_exit_status(self):
         with tempfile.TemporaryDirectory(prefix="manager test ") as temporary:
-            root = Path(temporary)
+            # 启动器用 cd -P 取得物理路径，包括 macOS 的 /var 别名。
+            root = Path(temporary).resolve()
             python = root / "python3"
             python.write_text(
                 '#!/bin/sh\nprintf "%s\\0" "$@"\nexit 27\n', encoding="utf-8"
@@ -77,6 +118,7 @@ class LauncherTests(unittest.TestCase):
                 (["--agents-update"], ["update"]),
                 (["--agents-show"], ["show"]),
                 (["--agents-install"], ["install"]),
+                (["update", "--subagents"], ["update", "--subagents"]),
                 (["--agents-show-extra"], ["--agents-show-extra"]),
                 (["--agents-*"], ["--agents-*"]),
                 (["--agents-unknown"], ["--agents-unknown"]),

@@ -1,4 +1,4 @@
-"""Offline, backup-first management of the user's global Codex instructions."""
+"""Offline, backup-first management of Codex instructions and subagent profiles."""
 
 import argparse
 import ctypes
@@ -12,6 +12,7 @@ import stat
 import sys
 import tempfile
 import time
+import tomllib
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -24,6 +25,12 @@ MAX_BYTES = 2_000_000
 TARGET_NAME = "AGENTS.md"
 METADATA_NAME = ".AGENTS.md.dev-agent-toolkit.json"
 LOCK_NAME = ".AGENTS.md.global-agents.lock"
+SUBAGENTS = (
+    "tio-primary-output",
+    "tio-change-verification",
+    "tio-context-bootstrap-refresh",
+    "tio-git-operations",
+)
 HOME_PLACEHOLDER = "{{HOME}}"
 _MARKDOWN_LINK = re.compile(r"\]\(([^)]+)\)")
 _PLACEHOLDER = re.compile(r"\{\{[^{}]*\}\}")
@@ -143,7 +150,7 @@ def _render(template: bytes, home: Path) -> bytes:
     return text.encode("utf-8")
 
 
-def _parse_metadata_digest(data: bytes) -> str:
+def _parse_metadata_digest(data: bytes, target_name: str) -> str:
     try:
         value = json.loads(data)
         if (
@@ -152,7 +159,7 @@ def _parse_metadata_digest(data: bytes) -> str:
             or type(value["schema"]) is not int
             or value["schema"] != SCHEMA
             or value["owner"] != OWNER
-            or value["target"] != TARGET_NAME
+            or value["target"] != target_name
             or not isinstance(value["rendered_sha256"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", value["rendered_sha256"])
         ):
@@ -162,16 +169,30 @@ def _parse_metadata_digest(data: bytes) -> str:
         raise GlobalAgentsError("全局 AGENTS 元数据无效；拒绝更新并保留现场") from None
 
 
-def _target_paths() -> tuple[Path, Path, Path]:
+def _codex_directory() -> Path:
     home = Path.home()
     if not home.is_absolute():
         raise GlobalAgentsError("无法确定绝对用户主目录")
-    target = home / ".codex" / TARGET_NAME
-    parent = target.parent
+    parent = home / ".codex"
     _check_directory_chain(parent)
-    if target.is_symlink():
-        raise GlobalAgentsError("全局 AGENTS 目标是符号链接；拒绝继续")
-    return target, parent / METADATA_NAME, parent / LOCK_NAME
+    return parent
+
+
+def _profile_bytes(name: str) -> bytes:
+    source = Path(__file__).resolve().parent / "agents" / f"{name}.toml"
+    _check_directory_chain(source.parent)
+    data, _ = _read_regular(source, label=source.name)
+    try:
+        profile = tomllib.loads(data.decode("utf-8"))
+    except (UnicodeError, tomllib.TOMLDecodeError):
+        raise GlobalAgentsError(f"{source.name} 必须是有效的 UTF-8 TOML") from None
+    if profile.get("name") != name:
+        raise GlobalAgentsError(f"{source.name} 的 name 必须与文件名一致")
+    for key in ("description", "developer_instructions"):
+        value = profile.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise GlobalAgentsError(f"{source.name} 的 {key} 必须是非空字符串")
+    return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,7 +218,7 @@ def _snapshot(target: Path, metadata_path: Path) -> _Snapshot:
     metadata_bytes = managed_digest = None
     if metadata_exists:
         metadata_bytes, _ = _read_regular(metadata_path, label="全局 AGENTS 元数据")
-        managed_digest = _parse_metadata_digest(metadata_bytes)
+        managed_digest = _parse_metadata_digest(metadata_bytes, target.name)
     current_digest = _digest(target_bytes) if target_bytes is not None else None
     if current_digest is None:
         if managed_digest is not None:
@@ -233,11 +254,11 @@ def _classify(
     return "update", None
 
 
-def _metadata_bytes(rendered: bytes) -> bytes:
+def _metadata_bytes(rendered: bytes, target_name: str) -> bytes:
     value = {
         "schema": SCHEMA,
         "owner": OWNER,
-        "target": TARGET_NAME,
+        "target": target_name,
         "rendered_sha256": _digest(rendered),
     }
     return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode(
@@ -249,15 +270,21 @@ def _backup_timestamp() -> int:
     return int(time.time())
 
 
-def _backup(parent: Path, original: bytes) -> Path:
-    path = parent / f"AGENTS_BAK_{_backup_timestamp()}.md"
+def _backup_path(target: Path) -> Path:
+    if target.name == TARGET_NAME:
+        return target.with_name(f"AGENTS_BAK_{_backup_timestamp()}.md")
+    # 备份不能被 Codex 当作另一个角色加载。
+    return target.with_name(f".{target.name}.{_backup_timestamp()}.bak")
+
+
+def _backup(path: Path, original: bytes) -> Path:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags, 0o600)
     except FileExistsError:
         raise GlobalAgentsError(f"备份文件已存在，拒绝覆盖: {path.name}") from None
     except OSError:
-        raise GlobalAgentsError("无法创建 AGENTS.md 备份；目标保持不变") from None
+        raise GlobalAgentsError("无法创建备份；目标保持不变") from None
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb", closefd=False) as stream:
@@ -265,17 +292,17 @@ def _backup(parent: Path, original: bytes) -> Path:
             stream.flush()
             os.fsync(fd)
     except OSError:
-        raise GlobalAgentsError("写入 AGENTS.md 备份失败；目标保持不变") from None
+        raise GlobalAgentsError("写入备份失败；目标保持不变") from None
     finally:
         with suppress(OSError):
             os.close(fd)
     try:
-        verified, _ = _read_regular(path, label="AGENTS.md 备份")
+        verified, _ = _read_regular(path, label="备份")
     except GlobalAgentsError:
-        raise GlobalAgentsError("无法核验 AGENTS.md 备份；目标保持不变") from None
+        raise GlobalAgentsError("无法核验备份；目标保持不变") from None
     if verified != original:
-        raise GlobalAgentsError("AGENTS.md 备份字节校验失败；目标保持不变")
-    _sync_directory(parent)
+        raise GlobalAgentsError("备份字节校验失败；目标保持不变")
+    _sync_directory(path.parent)
     return path
 
 
@@ -349,7 +376,7 @@ def _publish_file(
     parent: Path, target: Path, data: bytes, mode: int, *, replace: bool
 ) -> None:
     try:
-        fd, raw_temp = tempfile.mkstemp(prefix=".AGENTS.md.stage-", dir=parent)
+        fd, raw_temp = tempfile.mkstemp(prefix=f".{target.name}.stage-", dir=parent)
     except OSError:
         raise GlobalAgentsError("无法创建全局 AGENTS 暂存文件") from None
     temporary = Path(raw_temp)
@@ -361,9 +388,9 @@ def _publish_file(
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        staged, _ = _read_regular(temporary, label="AGENTS.md 暂存文件")
+        staged, _ = _read_regular(temporary, label="暂存文件")
         if staged != data:
-            raise GlobalAgentsError("AGENTS.md 暂存文件校验失败")
+            raise GlobalAgentsError("暂存文件校验失败")
         if replace:
             os.replace(temporary, target)
         else:
@@ -478,23 +505,19 @@ def _preview_agents_update(
     rendered: bytes,
     plan_action: str,
     required_flag: str | None,
+    backup_path: Path | None,
 ) -> dict:
     """生成更新预览，显式保留接管冲突、备份冲突和内容差异。"""
     target = Path(result["target"])
-    target_will_change = plan_action in {"create", "adopt", "update", "replace_local"}
     changed = plan_action != "unchanged"
-    backup_name = (
-        f"AGENTS_BAK_{_backup_timestamp()}.md"
-        if snapshot.target_bytes is not None and target_will_change
-        else None
-    )
+    backup_name = backup_path.name if backup_path else None
     conflict = None
     if required_flag:
         conflict = {
             "kind": plan_action,
             "requires": f"--{required_flag.replace('_', '-')}",
         }
-    backup_collision = bool(backup_name and _lexists(target.parent / backup_name))
+    backup_collision = backup_path is not None and _lexists(backup_path)
     if backup_collision:
         collision = {
             "kind": "backup_collision",
@@ -517,18 +540,19 @@ def _preview_agents_update(
     }
 
 
-def _prepare_agents_update(target: Path, metadata_path: Path, lock_path: Path) -> None:
+def _prepare_agents_update(parent: Path, lock_path: Path) -> None:
     """在创建锁和备份前核验平台能力及路径安全。"""
     _require_write_support()
-    parent = target.parent
     try:
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if parent != lock_path.parent:
+            parent.mkdir(exist_ok=True, mode=0o700)
     except OSError:
         raise GlobalAgentsError(
             "无法创建 ~/.codex 目标目录；检查权限和目录状态"
         ) from None
     _check_directory_chain(parent)
-    if target.is_symlink() or metadata_path.is_symlink() or lock_path.is_symlink():
+    if lock_path.is_symlink():
         raise GlobalAgentsError("更新路径包含符号链接；拒绝继续")
 
 
@@ -552,13 +576,18 @@ def _verify_agents_publication(
 
 
 def _publish_agents_update(
-    target: Path, metadata_path: Path, current: _Snapshot, rendered: bytes
-) -> tuple[_Snapshot, Path | None]:
+    target: Path,
+    metadata_path: Path,
+    current: _Snapshot,
+    rendered: bytes,
+    backup_path: Path | None,
+) -> _Snapshot:
     """先备份，再复核并发布目标及元数据，保留并发修改时的备份。"""
     parent = target.parent
-    backup_path = None
     if current.target_bytes is not None and current.target_bytes != rendered:
-        backup_path = _backup(parent, current.target_bytes)
+        if backup_path is None:
+            raise GlobalAgentsError("缺少备份路径，拒绝覆盖")
+        _backup(backup_path, current.target_bytes)
 
     # 备份后再次核对基线；遇到并发修改时保留备份，供人工审阅。
     final = _snapshot(target, metadata_path)
@@ -580,7 +609,7 @@ def _publish_agents_update(
         _publish_file(
             parent,
             metadata_path,
-            _metadata_bytes(rendered),
+            _metadata_bytes(rendered, target.name),
             0o600,
             replace=current.metadata_bytes is not None,
         )
@@ -589,8 +618,7 @@ def _publish_agents_update(
         raise GlobalAgentsError(
             f"目标发布后元数据更新失败；状态不确定，需人工核对{backup_note}"
         ) from None
-    published = _verify_agents_publication(target, metadata_path, rendered, backup_path)
-    return published, backup_path
+    return _verify_agents_publication(target, metadata_path, rendered, backup_path)
 
 
 def _require_agents_update_flag(required_flag: str | None) -> None:
@@ -611,82 +639,187 @@ def _unchanged(result: dict) -> dict:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class _Plan:
+    target: Path
+    metadata: Path
+    source: str
+    template: bytes
+    rendered: bytes
+    snapshot: _Snapshot
+    action: str
+    required_flag: str | None
+    backup: Path | None
+
+    def result(self, snapshot: _Snapshot | None = None) -> dict:
+        return _result_base(
+            self.source,
+            self.template,
+            self.rendered,
+            self.target,
+            snapshot or self.snapshot,
+        )
+
+    def preview(self) -> dict:
+        return _preview_agents_update(
+            self.result(),
+            self.snapshot,
+            self.rendered,
+            self.action,
+            self.required_flag,
+            self.backup,
+        )
+
+    def publish(self) -> dict:
+        current = _snapshot(self.target, self.metadata)
+        if current.matches_managed(self.rendered):
+            return _unchanged(self.result(current))
+        if current != self.snapshot:
+            raise GlobalAgentsError("目标或元数据在预检后发生变化，请重新查看")
+        if self.action == "unchanged":
+            return _unchanged(self.result())
+        published = _publish_agents_update(
+            self.target, self.metadata, current, self.rendered, self.backup
+        )
+        return {
+            **self.result(published),
+            "status": "updated",
+            "plan_action": self.action,
+            "changed": True,
+            "backup": str(self.backup) if self.backup else None,
+        }
+
+
+def _apply_updates(plans: list[_Plan], lock_path: Path) -> list[dict]:
+    # 整批先检查接管、覆盖和备份冲突，再创建目录和合作锁。
+    for plan in plans:
+        try:
+            _require_agents_update_flag(plan.required_flag)
+            if plan.backup is not None and _lexists(plan.backup):
+                raise GlobalAgentsError(f"备份文件已存在，拒绝覆盖: {plan.backup.name}")
+        except GlobalAgentsError as error:
+            raise GlobalAgentsError(f"{plan.target.name}：{error}") from None
+    if all(plan.action == "unchanged" for plan in plans):
+        return [_unchanged(plan.result()) for plan in plans]
+
+    _prepare_agents_update(plans[0].target.parent, lock_path)
+    results = []
+    with _lock(lock_path):
+        for plan in plans:
+            try:
+                results.append(plan.publish())
+            except GlobalAgentsError as error:
+                updated = [
+                    Path(item["target"]).name for item in results if item["changed"]
+                ]
+                note = f"。已更新 {', '.join(updated)}" if updated else ""
+                raise GlobalAgentsError(f"{plan.target.name}：{error}{note}") from None
+    return results
+
+
 def manage_global_agents(
     action: str,
     raw_source: str | None = None,
     *,
+    subagents: str | None = None,
     dry_run: bool = False,
     adopt: bool = False,
     replace_local: bool = False,
 ) -> dict:
-    """Inspect or explicitly update ``~/.codex/AGENTS.md`` with backup-first writes."""
+    """Inspect or explicitly update either global instructions or selected profiles."""
     if action not in {"show", "update"}:
         raise GlobalAgentsError("未知全局 AGENTS 操作")
     if action == "show" and (dry_run or adopt or replace_local):
         raise GlobalAgentsError("show 不接受 --dry-run、--adopt 或 --replace-local")
     if adopt and replace_local:
         raise GlobalAgentsError("--adopt 与 --replace-local 不能同时使用")
-    template, source_name = _source_bytes(raw_source)
-    target, metadata_path, lock_path = _target_paths()
-    rendered = _render(template, Path.home())
-    snapshot = _snapshot(target, metadata_path)
-    result = _result_base(source_name, template, rendered, target, snapshot)
+    codex = _codex_directory()
+    plans = []
+
+    def plan_file(
+        target: Path, metadata: Path, source: str, template: bytes, rendered: bytes
+    ) -> _Plan:
+        try:
+            snapshot = _snapshot(target, metadata)
+        except GlobalAgentsError as error:
+            raise GlobalAgentsError(f"{target.name}：{error}") from None
+        operation, flag = _classify(
+            snapshot, rendered, adopt=adopt, replace_local=replace_local
+        )
+        backup = None
+        if snapshot.target_bytes is not None and snapshot.target_bytes != rendered:
+            backup = _backup_path(target)
+        return _Plan(
+            target,
+            metadata,
+            source,
+            template,
+            rendered,
+            snapshot,
+            operation,
+            flag,
+            backup,
+        )
+
+    if subagents is None:
+        template, source_name = _source_bytes(raw_source)
+        plans.append(
+            plan_file(
+                codex / TARGET_NAME,
+                codex / METADATA_NAME,
+                source_name,
+                template,
+                _render(template, Path.home()),
+            )
+        )
+    else:
+        if raw_source is not None:
+            raise GlobalAgentsError("--source 与 --subagents 不能同时使用")
+        if subagents != "all" and subagents not in SUBAGENTS:
+            raise GlobalAgentsError("未知的子代理名称")
+        directory = codex / "agents"
+        _check_directory_chain(directory)
+        for name in SUBAGENTS if subagents == "all" else (subagents,):
+            data = _profile_bytes(name)
+            target = directory / f"{name}.toml"
+            metadata = directory / f".{target.name}.global-instructions-manager.json"
+            plans.append(
+                plan_file(target, metadata, f"agents/{target.name}", data, data)
+            )
 
     if action == "show":
-        return result
-
-    plan_action, required_flag = _classify(
-        snapshot, rendered, adopt=adopt, replace_local=replace_local
-    )
-    if dry_run:
-        return _preview_agents_update(
-            result, snapshot, rendered, plan_action, required_flag
-        )
-    _require_agents_update_flag(required_flag)
-    if plan_action == "unchanged":
-        return _unchanged(result)
-
-    _prepare_agents_update(target, metadata_path, lock_path)
-
-    with _lock(lock_path):
-        current = _snapshot(target, metadata_path)
-        # A cooperating updater may have completed the exact requested update
-        # while this process waited. Treat that as an idempotent success.
-        if current.matches_managed(rendered):
-            return _unchanged(
-                _result_base(source_name, template, rendered, target, current)
-            )
-        if current != snapshot:
-            raise GlobalAgentsError(
-                "目标或元数据在预检后发生变化；未执行更新，请重新查看"
-            )
-
-        published, backup_path = _publish_agents_update(
-            target, metadata_path, current, rendered
-        )
-        return {
-            **_result_base(source_name, template, rendered, target, published),
-            "status": "updated",
-            "plan_action": plan_action,
-            "changed": True,
-            "backup": str(backup_path) if backup_path else None,
-        }
+        results = [plan.result() for plan in plans]
+    elif dry_run:
+        results = [plan.preview() for plan in plans]
+    else:
+        results = _apply_updates(plans, codex / LOCK_NAME)
+    if subagents is None:
+        return results[0]
+    return {"ok": True, "subagents": results}
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="global-instructions-manager",
-        description="管理 Codex 全局指令 ~/.codex/AGENTS.md，更新已有内容前先备份",
+        description="管理 Codex 全局指令和子代理配置，更新已有内容前先备份",
     )
     commands = parser.add_subparsers(dest="action", required=True)
     show = commands.add_parser("show", help="只读查看状态和内容指纹")
     update = commands.add_parser(
-        "update", aliases=["install"], help="创建或更新全局 AGENTS.md"
+        "update", aliases=["install"], help="创建或更新全局指令或指定的子代理配置"
     )
     show.set_defaults(dry_run=False, adopt=False, replace_local=False)
     update.set_defaults(action="update")
     for command in (show, update):
-        command.add_argument("--source", help="使用指定的 Markdown 文件替代默认模板")
+        source = command.add_mutually_exclusive_group()
+        source.add_argument("--source", help="使用指定的 Markdown 文件替代默认模板")
+        source.add_argument(
+            "--subagents",
+            nargs="?",
+            const="all",
+            choices=("all", *SUBAGENTS),
+            help="仅管理 ~/.codex/agents/ 下的子代理，省略名称时选择全部内置配置",
+        )
     update.add_argument(
         "--dry-run", action="store_true", help="只预览差异、冲突和备份名"
     )
@@ -703,6 +836,7 @@ def main(argv: list[str] | None = None) -> int:
         result = manage_global_agents(
             args.action,
             args.source,
+            subagents=args.subagents,
             dry_run=args.dry_run,
             adopt=args.adopt,
             replace_local=args.replace_local,

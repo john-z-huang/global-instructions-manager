@@ -1,6 +1,6 @@
 # Global Instructions Manager
 
-管理 Codex 的 `~/.codex/AGENTS.md`，支持预览差异、检测本地修改和更新前备份。运行时只需要 Python 3.11 或更新版本的标准库。写入支持 macOS 和提供 `renameat2` 的 Linux。
+管理 Codex 的全局指令 `~/.codex/AGENTS.md` 和[自定义子代理](#同步-codex-子代理)，支持预览差异、检测本地修改和更新前备份。运行时只需要 Python 3.11 或更新版本的标准库。写入支持 macOS 和提供 `renameat2` 的 Linux。
 
 ## 运行与预览
 
@@ -41,6 +41,46 @@ python3 ./global_instructions_manager.py show
 | `locally_modified` | 受管文件有本地修改。先保存需要保留的内容，确认替换后加 `--replace-local`。 |
 
 两个接管或替换选项互斥。模板使用 UTF-8 Markdown，最大 2,000,000 字节。`{{HOME}}` 会替换为当前用户主目录。模板中以绝对路径引用的本地文件须位于主目录内且可安全读取。
+
+## 同步 Codex 子代理
+
+`--subagents` 将仓库 [agents/](agents/) 中的角色同步到 `~/.codex/agents/`。这是 [Codex 的用户级目录](https://learn.chatgpt.com/docs/agent-configuration/subagents)，同一用户的其他项目也能使用这些角色。省略该选项时，管理器只处理 `~/.codex/AGENTS.md`。子代理配置与 `--source` 互斥。
+
+四个角色沿用 `token-io-decoupling` 的分工，使用 `gpt-6-luna`，推理强度由父代理按任务选择。
+
+| 角色 | 适用任务 | 边界 |
+|---|---|---|
+| [tio-primary-output](agents/tio-primary-output.toml) | 实现代码和配置、局部修复、自测，以及编写该 Skill 的指令和参考文档 | 只改获准范围，最终验收由父代理负责 |
+| [tio-change-verification](agents/tio-change-verification.toml) | 独立检查当前变更，复核修复后的状态 | 只读核对产品和 Git 状态，报告问题，不做修复 |
+| [tio-context-bootstrap-refresh](agents/tio-context-bootstrap-refresh.toml) | 查找和刷新可复用的项目事实、来源和失效条件 | 只读检索，决策和实施留给对应角色 |
+| [tio-git-operations](agents/tio-git-operations.toml) | 执行单独授权的非简单 Git 操作 | 普通文档与注释仍归父代理，提交、推送等需分别授权 |
+
+安装配置不会启动子代理。委派时由父代理明确目标、可读写路径和返回条件。只读要求写在角色指令中，实际权限和沙箱继承父会话。
+
+在仓库根目录先预览。下例使用 macOS 的 Homebrew Bash，其他环境按上文选择本机解释器。
+
+```bash
+# 只预览四个角色的差异、备份名与冲突
+/opt/homebrew/bin/bash ./global-instructions-manager update --subagents --dry-run
+```
+
+查看 JSON 中 `subagents` 数组的差异，确认每项的 `conflict` 都是 `null` 后，可同步全部四个角色并核对状态。
+
+```bash
+# 确认各项 conflict 均为空后，写入所选配置和管理记录
+/opt/homebrew/bin/bash ./global-instructions-manager update --subagents
+# 只读核对四个角色的状态和指纹
+/opt/homebrew/bin/bash ./global-instructions-manager show --subagents
+```
+
+若只处理一个角色，在 `--subagents` 后指定名称。例如，以下预览只检查独立验证角色。确认后保留角色名，去掉 `--dry-run` 即可单独同步。遇到冲突时，按[更新](#更新)中的说明核对是否接管或替换。
+
+```bash
+# 只预览独立验证角色
+/opt/homebrew/bin/bash ./global-instructions-manager update --subagents tio-change-verification --dry-run
+```
+
+每个 TOML 按原始字节同步，独立记录指纹。替换前在同目录保存以 `.bak` 结尾的备份。管理器只处理上表中的文件，保留其他角色。更新先检查整批配置和冲突，再逐文件发布。若写入中断，已发布的文件会保留。先用 `show` 配合 `--subagents` 核对各角色状态，并在目标目录检查备份。
 
 ## 使用 Dev Toolkits
 
