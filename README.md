@@ -46,16 +46,18 @@ python3 ./global_instructions_manager.py show
 
 `--subagents` 将仓库 [agents/](agents/) 中的角色同步到 `~/.codex/agents/`。这是 [Codex 的用户级目录](https://learn.chatgpt.com/docs/agent-configuration/subagents)，同一用户的其他项目也能使用这些角色。省略该选项时，管理器只处理 `~/.codex/AGENTS.md`。子代理配置与 `--source` 互斥。
 
-四个角色沿用 `token-io-decoupling` 的分工，使用 `gpt-6-luna`，推理强度由父代理按任务选择。
+按任务选择角色。每份 TOML 通过 `model` 和 `model_reasoning_effort` 固定模型和推理强度。
 
-| 角色 | 适用任务 | 边界 |
-|---|---|---|
-| [tio-primary-output](agents/tio-primary-output.toml) | 实现代码和配置、局部修复、自测，以及编写该 Skill 的指令和参考文档 | 只改获准范围，最终验收由父代理负责 |
-| [tio-change-verification](agents/tio-change-verification.toml) | 独立检查当前变更，复核修复后的状态 | 只读核对产品和 Git 状态，报告问题，不做修复 |
-| [tio-context-bootstrap-refresh](agents/tio-context-bootstrap-refresh.toml) | 查找和刷新可复用的项目事实、来源和失效条件 | 只读检索，决策和实施留给对应角色 |
-| [tio-git-operations](agents/tio-git-operations.toml) | 执行单独授权的非简单 Git 操作 | 普通文档与注释仍归父代理，提交、推送等需分别授权 |
+| 角色 | 模型 | 推理强度 | 适用任务与边界 |
+|---|---|---|---|
+| [tio-primary-output](agents/tio-primary-output.toml) | `gpt-6.3-astra` | 轻度 `low` | 实现功能、修复缺陷、修改配置和自测。仅改动指定范围，独立审查由其他人负责。 |
+| [tio-change-verification](agents/tio-change-verification.toml) | `gpt-6.3-astra` | 轻度 `low` | 只读审查变更，复现问题并复验修复，报告回归风险和未验证项。 |
+| [tio-codebase-explorer](agents/tio-codebase-explorer.toml) | `gpt-6-luna` | 极强 `xhigh` | 只读追踪入口、调用关系、数据流和配置来源，标明证据和受影响范围。 |
+| [tio-git-operations](agents/tio-git-operations.toml) | `gpt-6-luna` | 极强 `xhigh` | 执行明确授权的版本控制操作，核实提交范围及远端结果，保留无关改动。 |
 
-安装配置不会启动子代理。委派时由父代理明确目标、可读写路径和返回条件。只读要求写在角色指令中，实际权限和沙箱继承父会话。
+安装配置不会启动子代理。委派时由父代理明确目标、可读写路径和返回条件。`tio-change-verification` 和 `tio-codebase-explorer` 的角色文件显式设置了 `sandbox_mode = "read-only"`。
+
+旧版的上下文检索角色已更名为 `tio-codebase-explorer`。已有调用请改用新名称。同步只管理上表中的文件，已安装的旧文件会保留。
 
 在仓库根目录先预览。下例使用 macOS 的 Homebrew Bash，其他环境按上文选择本机解释器。
 

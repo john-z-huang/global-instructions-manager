@@ -23,15 +23,24 @@ class SubagentTests(unittest.TestCase):
             "subagents"
         ]
 
-    def test_bundled_profiles_match_the_role_list_and_leave_effort_to_parent(self):
+    def test_bundled_profiles_match_names_models_and_reasoning_efforts(self):
+        expected = {
+            "tio-primary-output": ("gpt-6.3-astra", "low"),
+            "tio-change-verification": ("gpt-6.3-astra", "low"),
+            "tio-codebase-explorer": ("gpt-6-luna", "xhigh"),
+            "tio-git-operations": ("gpt-6-luna", "xhigh"),
+        }
         profiles = sorted(self.sources.glob("*.toml"))
-        self.assertCountEqual([path.stem for path in profiles], manager.SUBAGENTS)
+        self.assertCountEqual(manager.SUBAGENTS, expected.keys())
+        self.assertCountEqual([path.stem for path in profiles], expected.keys())
         for path in profiles:
             with self.subTest(path=path), path.open("rb") as stream:
                 profile = tomllib.load(stream)
                 self.assertEqual(profile["name"], path.stem)
-                self.assertEqual(profile["model"], "gpt-6-luna")
-                self.assertNotIn("model_reasoning_effort", profile)
+                self.assertEqual(
+                    (profile["model"], profile["model_reasoning_effort"]),
+                    expected[path.stem],
+                )
                 self.assertTrue(profile["description"].strip())
                 self.assertTrue(profile["developer_instructions"].strip())
 

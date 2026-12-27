@@ -28,7 +28,7 @@ LOCK_NAME = ".AGENTS.md.global-agents.lock"
 SUBAGENTS = (
     "tio-primary-output",
     "tio-change-verification",
-    "tio-context-bootstrap-refresh",
+    "tio-codebase-explorer",
     "tio-git-operations",
 )
 HOME_PLACEHOLDER = "{{HOME}}"

@@ -81,8 +81,17 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(len(preview), 4)
             self.assertTrue(all(item["plan_action"] == "create" for item in preview))
             self.assertFalse((home / ".codex").exists())
+            explorer = "tio-codebase-explorer"
+            (selected,) = run("update", "--subagents", explorer)
+            target = home / ".codex/agents" / f"{explorer}.toml"
+            self.assertEqual(Path(selected["target"]), target)
+            self.assertEqual(list(target.parent.glob("*.toml")), [target])
+            self.assertEqual(
+                target.read_bytes(), (ROOT / "agents" / target.name).read_bytes()
+            )
             installed = run("install", "--subagents")
             self.assertEqual(len(installed), 4)
+            self.assertEqual(sum(item["changed"] for item in installed), 3)
             for item in installed:
                 target = Path(item["target"])
                 self.assertEqual(target.parent, home / ".codex/agents")
