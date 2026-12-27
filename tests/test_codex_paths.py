@@ -142,7 +142,7 @@ env = { ACCESS_TOKEN = "not_a_real_token", SECRET_PATH = "~/key", PRIVATE_TOKEN_
         self.assertEqual(self.live.read_bytes(), self.raw)
 
     def old_state(self):
-        parts = config._raw_parts(self.raw)
+        parts = config._raw_parts(self.raw, version=1)
         self.modules.mkdir()
         for name, data in parts.items():
             (self.modules / name).write_bytes(data)
@@ -157,7 +157,7 @@ env = { ACCESS_TOKEN = "not_a_real_token", SECRET_PATH = "~/key", PRIVATE_TOKEN_
         old = self.old_state()
         before = self.live.stat().st_mtime_ns
         plan = config.manage_config("split", dry_run=True)
-        self.assertEqual(plan["to_modules"], ["skills.toml"])
+        self.assertEqual(set(plan["to_modules"]), config.GROUPS.keys() - {"base.toml"})
         self.assertEqual(list(self.codex.glob("*.bak.*")), [])
         result = config.manage_config("split")
         self.assertEqual(self.live.stat().st_mtime_ns, before)
@@ -167,7 +167,7 @@ env = { ACCESS_TOKEN = "not_a_real_token", SECRET_PATH = "~/key", PRIVATE_TOKEN_
         self.assertEqual({p.name: p.read_bytes() for p in backup.iterdir()}, old)
         for path in backup.iterdir():
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        self.assertEqual(json.loads(self.state.read_bytes())["version"], 2)
+        self.assertEqual(json.loads(self.state.read_bytes())["version"], 4)
         self.assertIn(b'"~/a"', self.skills.read_bytes())
         self.assertFalse(config.manage_config("sync")["changed"])
 

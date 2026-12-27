@@ -25,12 +25,13 @@ MAX_BYTES = 2_000_000
 TARGET_NAME = "AGENTS.md"
 METADATA_NAME = ".AGENTS.md.dev-agent-toolkit.json"
 LOCK_NAME = ".AGENTS.md.global-agents.lock"
-SUBAGENTS = (
-    "tio-primary-output",
-    "tio-change-verification",
-    "tio-codebase-explorer",
-    "tio-git-operations",
-)
+SUBAGENT_DESCRIPTIONS = {
+    "tio-primary-output": "实现功能、修复缺陷并自测",
+    "tio-change-verification": "独立验证改动并检查回归",
+    "tio-codebase-explorer": "只读分析代码和调用关系",
+    "tio-git-operations": "执行已授权的 Git 操作",
+}
+SUBAGENTS = tuple(SUBAGENT_DESCRIPTIONS)
 HOME_PLACEHOLDER = "{{HOME}}"
 _MARKDOWN_LINK = re.compile(r"\]\(([^)]+)\)")
 _PLACEHOLDER = re.compile(r"\{\{[^{}]*\}\}")
@@ -806,58 +807,200 @@ def manage_global_agents(
     return {"ok": True, "subagents": results}
 
 
+class _ChineseHelpFormatter(argparse.RawTextHelpFormatter):
+    def __init__(self, prog):
+        # 参数说明另起一行，避免按字符数对齐时中文占位符挤占说明列。
+        super().__init__(prog, max_help_position=6)
+
+    def add_usage(self, usage, actions, groups, prefix=None):
+        # 构造子命令名称时 argparse 会显式传入空前缀。
+        super().add_usage(
+            usage, actions, groups, "用法：" if prefix is None else prefix
+        )
+
+
+def _argument_error(message: str) -> str:
+    """只转换本工具可能产生的 argparse 诊断，不修改进程的语言设置。"""
+    if message.startswith("the following arguments are required: "):
+        return "缺少必填参数：" + message.partition(": ")[2]
+    if message.startswith("unrecognized arguments: "):
+        return "无法识别的参数：" + message.partition(": ")[2]
+    if message.startswith("ambiguous option: "):
+        return "选项不明确：" + message.partition(": ")[2].replace(
+            " could match ", "，可能是 "
+        )
+    name, _, detail = message.removeprefix("argument ").partition(": ")
+    if detail == "expected one argument":
+        return f"{name} 需要提供一个值"
+    if detail.startswith("not allowed with argument "):
+        return f"{name} 不能与 {detail.removeprefix('not allowed with argument ')} 同时使用"
+    if detail.startswith("ignored explicit argument "):
+        return f"{name} 不接受参数值"
+    if detail.startswith("invalid choice: "):
+        value, _, choices = detail.removeprefix("invalid choice: ").partition(
+            " (choose from "
+        )
+        return f"{name} 的取值 {value} 无效，可选值为 {choices.removesuffix(')')}"
+    return "参数格式不正确"
+
+
+class _ChineseArgumentParser(argparse.ArgumentParser):
+    def __init__(self, **kwargs):
+        super().__init__(
+            formatter_class=_ChineseHelpFormatter, add_help=False, **kwargs
+        )
+        self._positionals.title = "位置参数"
+        self._optionals.title = "可选参数"
+        self.add_argument("-h", "--help", action="help", help="显示本级帮助并退出")
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(
+            2,
+            f"错误：{_argument_error(message)}\n请运行 {self.prog} --help 查看帮助。\n",
+        )
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _ChineseArgumentParser(
         prog="global-instructions-manager",
-        description="管理 Codex 全局指令、子代理及本机 TOML 配置",
+        description="管理 Codex 全局指令、子代理及本机 TOML 配置。",
+        epilog=(
+            "在命令后加 --help 查看参数说明，例如 global-instructions-manager update --help。\n\n"
+            "Bash 启动器兼容以下旧参数，请放在命令行的第一个参数位置。\n"
+            "  --agents-show     等同于 show，只读查看状态\n"
+            "  --agents-update   等同于 update，创建或更新文件\n"
+            "  --agents-install  等同于 install，创建或更新文件"
+        ),
     )
-    commands = parser.add_subparsers(dest="action", required=True)
+    commands = parser.add_subparsers(dest="action", required=True, metavar="命令")
     config = commands.add_parser(
-        "config", help="在本机拆分、合并和同步 Codex TOML 配置"
+        "config",
+        help="拆分、合并、同步和备份 Codex 配置",
+        description=(
+            "管理运行配置 ~/.codex/config.toml 和模块目录 ~/.codex/config.d/。\n"
+            "首次使用时先运行 config split，之后可用 config diff 查看待同步的改动。"
+        ),
+        epilog="运行 global-instructions-manager config restore --help 可查看恢复参数。",
     )
-    operations = config.add_subparsers(dest="operation", required=True)
-    for operation, help_text in (
-        ("split", "首次拆分或将运行配置中的改动同步到模块"),
-        ("merge", "将模块改动合并到运行配置"),
-        ("sync", "双向同步，同一模块冲突时停止"),
-        ("diff", "只读预览双向同步计划，不显示配置正文"),
-        ("validate", "只读检查 TOML、模块归属和合并结果"),
-        ("backup", "备份当前 config.toml"),
-        ("restore", "从指定备份恢复运行配置和模块"),
+    operations = config.add_subparsers(dest="operation", required=True, metavar="操作")
+    for operation, summary, detail in (
+        (
+            "split",
+            "将运行配置拆分到模块目录",
+            "首次拆分会建立同步基线。后续拆分会保护模块中尚未合并的改动。",
+        ),
+        (
+            "merge",
+            "以 config.d/ 中的模块为准，单向写入 config.toml",
+            (
+                "先用 config split 建立同步基线。写入前会备份原运行配置。\n"
+                "即使两侧都改过同一项，也会用模块内容覆盖运行配置。\n"
+                "可用 --dry-run 预览。需要双向同步时，请用 config sync。"
+            ),
+        ),
+        (
+            "sync",
+            "双向同步运行配置和模块",
+            "默认同步单侧改动。同一模块在两侧的改动不一致时，停止写入并报告冲突。",
+        ),
+        (
+            "diff",
+            "只读预览双向同步计划",
+            "列出同步方向、涉及的文件和冲突，不显示配置正文，也不写入文件。",
+        ),
+        (
+            "validate",
+            "只读检查 TOML 语法、模块归属和合并结果",
+            "检查运行配置与模块能否合并，不写入文件。",
+        ),
+        (
+            "backup",
+            "备份当前运行配置",
+            "在 ~/.codex/ 下创建 config.toml.bak.<时间戳>，返回的文件名可用于 config restore。",
+        ),
+        (
+            "restore",
+            "从备份恢复运行配置并重建模块",
+            "用备份内容替换 ~/.codex/config.toml 并重新生成模块。建议先用 --dry-run 核对影响。",
+        ),
     ):
-        sub = operations.add_parser(operation, help=help_text)
+        sub = operations.add_parser(
+            operation, help=summary, description=f"{summary}。\n{detail}"
+        )
         if operation not in ("diff", "validate"):
-            sub.add_argument("--dry-run", action="store_true", help="仅预览，不写入")
+            sub.add_argument(
+                "--dry-run",
+                action="store_true",
+                help="仅预览操作计划，不写入文件或创建备份",
+            )
         if operation == "restore":
             sub.add_argument(
-                "backup_name", help="~/.codex/ 内的 config.toml.bak.* 文件名"
+                "backup_name",
+                metavar="备份文件名",
+                help="必填。填写 ~/.codex/ 下的 config.toml.bak.<时间戳> 文件名，不含目录路径",
             )
         if operation == "sync":
             sub.add_argument(
-                "--prefer", choices=("live", "modules"), help="指定冲突模块的来源"
+                "--prefer",
+                choices=("live", "modules"),
+                metavar="来源",
+                help=(
+                    "为所有冲突模块指定同一来源，省略时遇到冲突就停止。\n"
+                    "live     采用 ~/.codex/config.toml 中的内容\n"
+                    "modules  采用 ~/.codex/config.d/ 中的内容"
+                ),
             )
-    show = commands.add_parser("show", help="只读查看状态和内容指纹")
+    roles = "可选角色：\n" + "\n".join(
+        f"  {name:<25} {description}"
+        for name, description in SUBAGENT_DESCRIPTIONS.items()
+    )
+    show = commands.add_parser(
+        "show",
+        help="只读查看全局指令或子代理的状态和内容指纹",
+        description="对照模板查看文件状态和内容指纹，默认检查 ~/.codex/AGENTS.md，不写入文件。",
+        epilog=roles,
+    )
     update = commands.add_parser(
-        "update", aliases=["install"], help="创建或更新全局指令或指定的子代理配置"
+        "update",
+        aliases=["install"],
+        help="创建或更新全局指令或子代理配置",
+        description=(
+            "默认创建或更新 ~/.codex/AGENTS.md。install 是 update 的别名。\n"
+            "指定 --subagents 时只更新子代理。--adopt 与 --replace-local 不能同时使用。"
+        ),
+        epilog=roles,
     )
     show.set_defaults(dry_run=False, adopt=False, replace_local=False)
     update.set_defaults(action="update")
     for command in (show, update):
         source = command.add_mutually_exclusive_group()
-        source.add_argument("--source", help="使用指定的 Markdown 文件替代默认模板")
+        source.add_argument(
+            "--source",
+            metavar="模板路径",
+            help="指定本地 UTF-8 Markdown 模板，默认使用内置的 codex-global.md。\n不能与 --subagents 同时使用。",
+        )
         source.add_argument(
             "--subagents",
             nargs="?",
             const="all",
             choices=("all", *SUBAGENTS),
-            help="仅管理 ~/.codex/agents/ 下的子代理，省略名称时选择全部内置配置",
+            metavar="角色名",
+            help=(
+                "仅处理 ~/.codex/agents/ 下的子代理配置。\n"
+                "指定角色名可选择单个角色。省略角色名或填 all 可选择全部角色。"
+            ),
         )
     update.add_argument(
-        "--dry-run", action="store_true", help="只预览差异、冲突和备份名"
+        "--dry-run", action="store_true", help="预览差异、冲突和备份文件名，不写入文件"
     )
-    update.add_argument("--adopt", action="store_true", help="接管未受管的已有文件")
     update.add_argument(
-        "--replace-local", action="store_true", help="允许替换受管文件的本地修改"
+        "--adopt",
+        action="store_true",
+        help="接管尚未纳入管理的文件，内容不同时用模板覆盖",
+    )
+    update.add_argument(
+        "--replace-local", action="store_true", help="允许用模板覆盖受管文件的本地修改"
     )
     return parser
 
